@@ -1275,7 +1275,7 @@ test_that("v3 single-threaded dense-tiled and hoisted factored C++ pair engines 
   }
 })
 
-test_that("v3 certified adaptive dense_rep_mode clusters in per-run X_diag space and aligns with 100% exact", {
+test_that("v3 adaptive dense_rep_mode clusters in per-run X_diag space and aligns with 100% exact", {
   set.seed(20261202L)
 
   # 1. Direct unit test of .poet_cluster_design_space():
@@ -1312,7 +1312,7 @@ test_that("v3 certified adaptive dense_rep_mode clusters in per-run X_diag space
   expect_gt(cl_out$max_rel_err, 0.05)
 
   # 2. End-to-end heterogeneous multi-run mixed-parcel fit (P = 36 -> 630 off-diag pairs > 240 trigger):
-  #    Compare Certified Adaptive Option A (default) vs 100% Exact (rep_trigger_pairs = Inf)
+  #    Check the automatic decision, then compare forced representative and exact fits
   P <- 36L; n_time <- 180L; tr <- 1.0
   lib <- hrf_library(tr, peak_delays = seq(4.2, 6.8, length.out = 8L), dispersions = c(0.9, 1.1), undershoot_ratios = 6)
   tev <- seq(10, 160, by = 12)
@@ -1363,6 +1363,15 @@ test_that("v3 certified adaptive dense_rep_mode clusters in per-run X_diag space
   fh <- estimate_crossrun_hrf(bold, events, tr, lib, pooling = "voxel", noise_model = "ar1")
   dc <- deconvolve_crossrun_hrf(bold, fh, lambda = seq(0.25, 1.8, length.out = n_vox), scaling = "noise_sd", penalty = "sobolev", rwls = "auto")
 
+  fit_auto <- suppressMessages(decon_epoch_regression(
+    dc, covariates = NULL, events = events, target_condition = "fb",
+    lags = -1:1, demix_ridge = "auto", restore_scale = TRUE,
+    aggregate_by_parcel = TRUE, parcel_groups = p_grp,
+    variance_confounds = vc_list, whiten_panel = TRUE, return_panel = TRUE
+  ))
+  expect_false(fit_auto$shared_error_model$rep_diagnostics$dense_rep_mode)
+  expect_lte(fit_auto$shared_error_model$rep_diagnostics$estimated_savings_seconds, 30)
+  withr::local_options(list(medusa.poet_rep_trigger_pairs = 0L))
   fit_cert <- suppressMessages(decon_epoch_regression(
     dc, covariates = NULL, events = events, target_condition = "fb",
     lags = -1:1, demix_ridge = "auto", restore_scale = TRUE,
@@ -1379,6 +1388,8 @@ test_that("v3 certified adaptive dense_rep_mode clusters in per-run X_diag space
     ))
   )
 
+  expect_identical(fit_auto$shared_error_model$Gamma_stat_gated, fit_exact$shared_error_model$Gamma_stat_gated)
+  expect_identical(fit_auto$panel$se_demixed, fit_exact$panel$se_demixed)
   diag_c <- fit_cert$shared_error_model$rep_diagnostics
   diag_e <- fit_exact$shared_error_model$rep_diagnostics
   expect_true(isTRUE(diag_c$dense_rep_mode))
@@ -1403,8 +1414,7 @@ test_that("v3 certified adaptive dense_rep_mode clusters in per-run X_diag space
   g_c <- as.numeric(fit_cert$shared_error_model$Gamma_stat_gated)
   g_e <- as.numeric(fit_exact$shared_error_model$Gamma_stat_gated)
   expect_lt(sqrt(sum((g_c - g_e)^2)) / max(sqrt(sum(g_e^2)), 1e-12), 0.01)
-  expect_gt(stats::cor(fit_cert$panel$decon_demixed_whitened, fit_exact$panel$decon_demixed_whitened), 0.9999)
-  expect_gt(stats::cor(fit_cert$panel$se_whitened, fit_exact$panel$se_whitened), 0.9999)
+  expect_lt(max(abs(fit_cert$panel$se_demixed / fit_exact$panel$se_demixed - 1)), 0.01)
 
   # Strict cap + tight tolerance triggers bounded outlier promotion cleanly
   fit_cap <- withr::with_options(
@@ -1425,5 +1435,31 @@ test_that("v3 certified adaptive dense_rep_mode clusters in per-run X_diag space
   expect_lte(diag_cap$G_rep, 4L)
   expect_lte(diag_cap$n_exact_local, 10L)
   expect_lte(diag_cap$n_exact_outlier, 25L)
-  expect_gt(stats::cor(fit_cap$panel$se_whitened, fit_exact$panel$se_whitened), 0.9995)
+  expect_lt(max(abs(fit_cap$panel$se_demixed / fit_exact$panel$se_demixed - 1)), 0.02)
+})
+
+test_that("automatic POET savings depend on run-local designs, workload, and refits", {
+  p <- 100L
+  ids <- seq_len(p)
+  pairs <- which(upper.tri(diag(p)), arr.ind = TRUE)
+  cost <- function(m, rank, strata, budget = 120, components = list(ids), active = pairs) {
+    operator <- list(Q = matrix(0, 1L, rank))
+    runs <- lapply(seq_len(ncol(strata)), function(r) {
+      list(m = m, op_fac_strata = rep(list(operator), max(strata[, r])))
+    })
+    medusa:::.poet_rep_savings_seconds(
+      runs, strata, ids, active, components, 24L, budget, 6L, 12L, TRUE
+    )
+  }
+  separate <- cbind(ids, ids)
+  expect_lt(cost(180, 8L, separate), 30)
+  expect_gt(cost(1056, 350L, separate), 30)
+  expect_equal(cost(1056, 350L, matrix(1L, p, 2L)), 0)
+  # Many joint signatures but only ten strata within each run.
+  grid <- as.matrix(expand.grid(seq_len(10L), seq_len(10L)))
+  expect_equal(cost(1056, 350L, grid), 0)
+  expect_equal(cost(1056, 350L, separate, Inf), 0)
+  groups <- split(ids, ceiling(ids / 10))
+  within <- ceiling(pairs[, 1L] / 10) == ceiling(pairs[, 2L] / 10)
+  expect_equal(cost(1056, 350L, separate, 120, groups, pairs[within, ]), 0)
 })

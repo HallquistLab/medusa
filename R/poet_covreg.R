@@ -964,10 +964,63 @@ medusa_eval_sem_bilinear_mat <- function(U_L, U_R, V_L, V_R, rs_sem, sem, g, h) 
   )
 }
 
-# Certified adaptive clustering of parcel signatures in actual per-run tied X_diag design space.
+# Estimate seconds saved against exact off-diagonal fitting on the single-core
+# reference workload. A fixed calibration keeps the scientific result independent
+# of machine load. Common costs (diagonals, Stage E) cancel.
+.poet_rep_savings_seconds <- function(run_store, s_mat, sig_idx, active_off, comp_list,
+                                     max_groups, refit_budget, M_dyn, L_max, use_mlag) {
+  if (!nrow(active_off)) return(0)
+  component <- integer(nrow(s_mat))
+  for (i in seq_along(comp_list)) component[comp_list[[i]]] <- i
+  # Match the exact fitter's ordering by joint signature, then deduplicate again
+  # within each run. Distinct multi-run signatures can share the same run design.
+  first <- active_off[, 1L]
+  second <- active_off[, 2L]
+  swap <- sig_idx[first] > sig_idx[second]
+  left <- ifelse(swap, second, first)
+  right <- ifelse(swap, first, second)
+  component <- component[first]
+  k <- min(max(1L, max_groups), max(sig_idx))
+  rep_slots <- k * (k + 1) / 2
+  lag_terms <- if (use_mlag) L_max else 1L
+  savings <- 0
+  for (r in seq_along(run_store)) {
+    rs <- run_store[[r]]
+    a <- s_mat[left, r]
+    b <- s_mat[right, r]
+    # Ignoring same-stratum work is conservative. The manual pair override uses
+    # its original count of distinct cross-signature pairs across all runs.
+    distinct <- a != b & !duplicated(data.frame(component, a, b))
+    m <- rs$m
+    screen_seconds <- nrow(s_mat)^2 * m * (L_max + 1 + 2 * M_dyn) / 1.5e10
+    savings <- savings - screen_seconds
+    if (!any(distinct)) next
+    counts <- tabulate(component[distinct], nbins = length(comp_list))
+    ranks <- vapply(rs$op_fac_strata, function(f) {
+      if (is.null(f)) return(0)
+      ncol(f$Q) + length(f$fac_we)
+    }, numeric(1))
+    rank2 <- (ranks[a[distinct]]^2 + ranks[b[distinct]]^2) / 2
+    # Factored contractions grow with m * rank^2, dense ones with m^2.
+    # 650 million work units/s fits the 180- and 1,056-row kernel benchmarks.
+    contraction_width <- pmax(1, rank2 / 6)
+    if (m <= 2500L) contraction_width <- pmin(m, contraction_width)
+    slot_seconds <- m * contraction_width * (2 + M_dyn + lag_terms) / 6.5e8
+    # Dispersed exact refits have less tile reuse (about 1.5x the dense slot
+    # cost in the 444-parcel benchmark). The cap applies within each component.
+    retained <- pmin(counts, refit_budget)
+    exact_seconds <- sum(slot_seconds)
+    retained_seconds <- sum(slot_seconds * (retained / pmax(counts, 1L))[component[distinct]])
+    savings <- savings + exact_seconds - 1.5 * retained_seconds -
+      rep_slots * mean(slot_seconds)
+  }
+  max(0, savings)
+}
+
+# Adaptive clustering of parcel signatures in actual per-run tied X_diag design space.
 # Uses exact pairwise Gram distances across all runs and active tied columns (capturing HRF shape,
 # nuisance Q, AR/MA whitening W_b, and run-specific Woodbury/rWLS simultaneously) to select G_rep
-# adaptively, choose exact weighted PAM medoids, and certify per-unit relative design error.
+# adaptively, choose exact weighted PAM medoids, and measure per-unit relative self-design error.
 .poet_cluster_design_space <- function(
   X_diag_cache,
   XtX_diag_sig,
@@ -1063,7 +1116,7 @@ medusa_eval_sem_bilinear_mat <- function(U_L, U_R, V_L, V_R, rs_sem, sem, g, h) 
     ))
   }
 
-  # Exact Euclidean distance for Ward's ward.D2, plus self-normalized relative L2 error for certification
+  # Exact Euclidean distance for Ward's ward.D2, plus self-normalized relative self-design L2 error
   dist_euclid <- sqrt(d2_mat / length(act_cols))
   hc <- stats::hclust(stats::as.dist(dist_euclid), method = "ward.D2")
   sig_counts <- as.numeric(tabulate(sig_idx, nbins = G_sig))
@@ -1139,12 +1192,13 @@ medusa_fit_shared_error_covreg <- function(
   max_exact_units = 512L,
   embed_rank = 24L,
   k_max_poet = 12L,
-  rep_trigger_pairs = getOption("medusa.poet_rep_trigger_pairs", 240L),
+  rep_trigger_pairs = getOption("medusa.poet_rep_trigger_pairs"),
   rep_max_groups = getOption("medusa.poet_rep_max_groups", 24L),
   rep_design_tol = getOption("medusa.poet_rep_design_tol", 0.025),
   rep_exact_local_max = getOption("medusa.poet_rep_exact_local_max", 500L),
   rep_exact_topz_per_cov = getOption("medusa.poet_rep_exact_topz_per_cov", 25L),
-  rep_exact_outlier_max = getOption("medusa.poet_rep_exact_outlier_max", 300L)
+  rep_exact_outlier_max = getOption("medusa.poet_rep_exact_outlier_max", 300L),
+  rep_min_savings_seconds = getOption("medusa.poet_rep_min_savings_seconds", 30)
 ) {
   fit <- deconvolution$hrf_fit
   settings <- deconvolution$settings
@@ -2335,7 +2389,27 @@ medusa_fit_shared_error_covreg <- function(
       sb_v <- pmax(sig_idx[active_off[, 1L]], sig_idx[active_off[, 2L]])
       unique(paste0(sa_v[sa_v != sb_v], ":", sb_v[sa_v != sb_v]))
     } else character(0L)
-    dense_rep_mode <- is.finite(rep_trigger_pairs) && (length(u_off_keys) > as.integer(rep_trigger_pairs))
+    estimated_savings <- NA_real_
+    if (is.null(rep_trigger_pairs)) {
+      stopifnot(is.numeric(rep_min_savings_seconds), length(rep_min_savings_seconds) == 1L,
+                !is.na(rep_min_savings_seconds), rep_min_savings_seconds >= 0)
+      # Allow for all HAC, local, outlier, and signed/unsigned top-Z promotions
+      # before clustering. The actual sets can overlap substantially.
+      cap <- function(x) if (is.null(x) || !is.finite(x)) Inf else max(0, trunc(x))
+      top_z <- cap(rep_exact_topz_per_cov)
+      signed_z <- if (top_z > 0) max(10, ceiling(top_z / 2)) else 0
+      refit_budget <- 120 + cap(rep_exact_local_max) + cap(rep_exact_outlier_max) +
+        M_dyn * ((1 + as.integer(length(vc_col_idx) > 0L)) * top_z + signed_z)
+      estimated_savings <- .poet_rep_savings_seconds(
+        run_store, s_mat, sig_idx, active_off, comp_list, rep_max_groups, refit_budget,
+        M_dyn, L_max, use_mlag
+      )
+      dense_rep_mode <- estimated_savings > rep_min_savings_seconds
+    } else {
+      stopifnot(is.numeric(rep_trigger_pairs), length(rep_trigger_pairs) == 1L,
+                !is.na(rep_trigger_pairs))
+      dense_rep_mode <- is.finite(rep_trigger_pairs) && length(u_off_keys) > trunc(rep_trigger_pairs)
+    }
     X_rep_runs <- NULL
     XtX_rep <- NULL
     Xty_bulk <- NULL
@@ -2532,8 +2606,8 @@ medusa_fit_shared_error_covreg <- function(
 
       # 2. Fit active off-diagonal pairs:
       #    - Non-dense mode: 100% exact on every active pair.
-      #    - Dense rep mode (certified 2-pass): Pass 1 screens all non-HAC pairs in vectorized C++
-      #      using certified design-space medoids; Pass 2 promotes to 100% exact: all <= 120 HAC pairs,
+      #    - Dense rep mode (two passes): Pass 1 screens all non-HAC pairs in vectorized C++
+      #      using self-design medoids; Pass 2 promotes to 100% exact: all <= 120 HAC pairs,
       #      top |S_local| pairs, top |Z| gate-driving pairs per dynamic covariate, and outlier-parcel pairs.
       n_off_act <- nrow(off_pairs_C)
       if (n_off_act > 0L) {
@@ -2640,7 +2714,7 @@ medusa_fit_shared_error_covreg <- function(
             }
           }
 
-          # Certified Pass-2 exact promotion set:
+          # Pass-2 exact promotion set:
           # (a) All <= 120 HAC pairs
           exact_off_all <- hac_off_all
 
@@ -3181,6 +3255,8 @@ medusa_fit_shared_error_covreg <- function(
       B_dyn_gated = B_dyn_gated,
       rep_diagnostics = list(
         dense_rep_mode = dense_rep_mode,
+        selection = if (is.null(rep_trigger_pairs)) "estimated_savings" else "pair_override",
+        estimated_savings_seconds = estimated_savings,
         G_rep = G_rep,
         G_sig = G_sig,
         max_rel_design_err = rep_max_rel_err,
