@@ -820,15 +820,36 @@ hrf_detect_lowfreq_drift <- function(bold, hrf_fit, observation_mask = "fit", hi
   FALSE
 }
 
+# Use the singular values of the small triangular factor for tall designs.
+# Pivoting permutes columns and leaves singular values unchanged. Near the
+# cutoff, or when a truncated basis is needed, use the original design.
+.hrf_design_space <- function(x, tol = 1e-8, basis = FALSE) {
+  m <- nrow(x)
+  p <- ncol(x)
+  if (!m || !p) return(list(rk = 0L, Q = matrix(0, m, 0L)))
+  norms <- sqrt(colSums(x^2))
+  norms[norms == 0] <- 1
+  x <- sweep(x, 2L, norms, "/")
+  if (m >= 2 * p && all(is.finite(x))) {
+    q <- qr(x, LAPACK = TRUE)
+    d <- hrf_safe_svd(qr.R(q), nu = 0L, nv = 0L)$d
+    cutoff <- tol * d[1L]
+    rank <- sum(d > cutoff)
+    margin <- 16 * .Machine$double.eps * m * d[1L]
+    if ((!basis || rank == p) && all(abs(d - cutoff) > margin)) {
+      return(list(rk = rank, Q = if (basis) qr.Q(q) else NULL))
+    }
+  }
+  sv <- hrf_safe_svd(x, nu = if (basis) min(m, p) else 0L, nv = 0L)
+  rank <- sum(sv$d > tol * sv$d[1L])
+  list(rk = rank, Q = if (basis) sv$u[, seq_len(rank), drop = FALSE] else NULL)
+}
+
 hrf_build_noise_mean_design <- function(n_obs, events, tr, offset, kernel_col, z, mask,
                                         highpass_sec = 128.0) {
   n_mask <- sum(mask)
   rank_fn <- function(a) {
-    if (ncol(a) == 0L || n_mask == 0L) return(0L)
-    a <- a[mask, , drop = FALSE]
-    norm <- sqrt(colSums(a^2)); norm[norm == 0] <- 1
-    s <- hrf_safe_svd(sweep(a, 2L, norm, "/"), nu = 0, nv = 0)$d
-    if (length(s) && s[1L] > 0) sum(s > 1e-8 * s[1L]) else 0L
+    .hrf_design_space(a[mask, , drop = FALSE])$rk
   }
   if (is.null(events) || nrow(events) == 0L) {
     return(list(
@@ -856,32 +877,26 @@ hrf_build_noise_mean_design <- function(n_obs, events, tr, offset, kernel_col, z
   }
   dct_cols <- hrf_build_dct_drift_cols(n_obs, tr, n_mask, highpass_sec = highpass_sec)
   z_dct <- if (ncol(dct_cols) > 0L) cbind(z, dct_cols) else z
-  aug_trial_cond <- cbind(z_dct, x, derivative(x_cond), derivative(derivative(x_cond)))
-  aug_trial <- cbind(z_dct, x)
-  aug_cond <- cbind(z_dct, x_cond, derivative(x_cond), derivative(derivative(x_cond)))
   min_df_full <- max(36L, as.integer(0.68 * n_mask))
-  used_trial <- FALSE
-  mean_design <- if (n_mask - rank_fn(aug_trial_cond) >= min_df_full) {
-    used_trial <- TRUE
-    aug_trial_cond
-  } else if (n_mask - rank_fn(aug_trial) >= min_df_full) {
-    used_trial <- TRUE
-    aug_trial
-  } else if (n_mask - rank_fn(cbind(z, x)) >= 20L) {
-    used_trial <- TRUE
-    cbind(z, x)
-  } else if (n_mask - rank_fn(aug_cond) >= 20L) {
-    aug_cond
-  } else if (n_mask - rank_fn(cbind(z, x_cond)) >= 12L) {
-    cbind(z, x_cond)
-  } else {
-    z
+  required_df <- c(trial_aug = min_df_full, trial_dct = min_df_full, trial = 20L,
+                   condition_aug = 20L, condition = 12L, nuisance = -Inf)
+  for (candidate in names(required_df)) {
+    mean_design <- switch(candidate,
+      trial_aug = cbind(z_dct, x, derivative(x_cond), derivative(derivative(x_cond))),
+      trial_dct = cbind(z_dct, x),
+      trial = cbind(z, x),
+      condition_aug = cbind(z_dct, x_cond, derivative(x_cond), derivative(derivative(x_cond))),
+      condition = cbind(z, x_cond),
+      nuisance = z
+    )
+    df <- n_mask - rank_fn(mean_design)
+    if (df >= required_df[[candidate]]) break
   }
   list(
     design = mean_design,
-    df_nominal = n_mask - rank_fn(mean_design),
+    df_nominal = df,
     trial_design = x,
-    used_trial_design = used_trial
+    used_trial_design = candidate %in% c("trial_aug", "trial_dct", "trial")
   )
 }
 
