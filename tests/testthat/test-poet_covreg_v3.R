@@ -1055,16 +1055,17 @@ test_that("factored operators, bounded pair batching, compact V_obs_spec, and Kr
   expect_identical(do.call(cbind, lst_cpp), M_split)
 
   # 8. shallow_panel_dt strips heavy attributes without mutating caller data.table
-  sh_dt <- shallow_panel_dt(rg_m$panel)
+  standalone <- epoch_regression_table(rg_m)
+  sh_dt <- shallow_panel_dt(standalone)
   expect_null(attr(sh_dt, "shared_error_model"))
-  expect_false(is.null(attr(rg_m$panel, "shared_error_model")))
-  orig_names <- copy(names(rg_m$panel))
+  expect_false(is.null(attr(standalone, "shared_error_model")))
+  orig_names <- copy(names(standalone))
   sh_dt[, .tmp_col := 1L]
-  expect_identical(names(rg_m$panel), orig_names)
-  c_panel_attr <- decon_connectivity_repair(rg_m$panel, "P1", "P2", seed_lag = 0, target_lag = 1, test_ppi = TRUE)
+  expect_identical(names(standalone), orig_names)
+  c_panel_attr <- decon_connectivity_repair(standalone, "P1", "P2", seed_lag = 0, target_lag = 1, test_ppi = TRUE)
   expect_equal(c_panel_attr$group$estimate, c_spec$group$estimate, tolerance = 1e-13)
   expect_equal(c_panel_attr$group$std.error, c_spec$group$std.error, tolerance = 1e-13)
-  expect_identical(names(rg_m$panel), orig_names)
+  expect_identical(names(standalone), orig_names)
 
   # 9. Covariate-free panel with <= 32 exact-mix AND > 32 fallback parcels, demix_ridge='auto',
   #    negative lags, restore_scale=TRUE, and whiten_panel=TRUE preserves activity matrix & outputs
@@ -1095,14 +1096,15 @@ test_that("factored operators, bounded pair batching, compact V_obs_spec, and Kr
   expect_identical(dc9$activity[[1L]][1:5, 1:5], act1_orig)
   expect_true(all(c("decon_demixed_whitened", "se_whitened", "shared_noise_vec") %in% names(rg9$panel)))
   expect_equal(nrow(rg9$panel), 2L * 8L * 3L * 4L)
-  # Zero-copy panel attribute sharing + intact data.table over-allocation (.internal.selfref)
+  expect_null(attr(rg9$panel, "shared_error_model"))
+  standalone <- epoch_regression_table(rg9)
   expect_identical(
     data.table::address(rg9$shared_error_model),
-    data.table::address(attr(rg9$panel, "shared_error_model"))
+    data.table::address(attr(standalone, "shared_error_model"))
   )
   expect_identical(
     data.table::address(rg9$run_trial_operators),
-    data.table::address(attr(rg9$panel, "run_trial_operators"))
+    data.table::address(attr(standalone, "run_trial_operators"))
   )
   expect_no_warning(rg9$panel[, .chk_selfref := 1L])
 })

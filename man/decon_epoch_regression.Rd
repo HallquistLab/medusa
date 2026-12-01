@@ -39,7 +39,8 @@ decon_epoch_regression(
   estimation = c("auto", "deconvolved", "forward"),
   keep_sem_operators = TRUE,
   map_dir = NULL,
-  block_size = 1024L
+  block_size = 1024L,
+  keep_trial_operators = TRUE
 )
 }
 \arguments{
@@ -306,6 +307,12 @@ connectivity outputs are incompatible with map mode.}
 
 \item{block_size}{Maximum number of contiguous voxel columns per regression
 read block in map mode (default 1024).}
+
+\item{keep_trial_operators}{Keep the full trial resolution and whitening
+matrices when returning a panel. Defaults to TRUE. FALSE retains the
+embedded trial-resolution band (eight neighboring trials on each side).
+Connectivity estimates can change, and exact transformation of newly
+supplied covariates requires the retained matrices.}
 }
 \value{
 With \code{map_dir}, a list containing the output directory and map manifest.
@@ -314,7 +321,13 @@ With \code{map_dir}, a list containing the output directory and map manifest.
   optional \code{epochs}, optional \code{panel}, \code{lag_resolution},
   \code{lag_error_cor}, \code{unit_error_cor}, \code{shared_error_model}
   (when \code{shared_error_method = "poet_covreg"}), optional
-  \code{parcel_weights}, and \code{settings}.
+  \code{parcel_weights}, and \code{settings}. The fit is an ordinary list.
+  Its \code{unit_error_cor} field owns the exact-mode POET correlation.
+  Retained \code{run_trial_operators} contain a named \code{matrices} list
+  and \code{blocks} indexed by unit, lag and run. Each block records its
+  trial rows and the matrix keys for each operator role. Pass the fit to
+  downstream analyses, or use \code{\link{epoch_regression_table}} for a
+  standalone panel or coefficient table with the available operators.
 }
 \description{
 Estimate trial-by-trial correlations and regression slopes across epoch lags

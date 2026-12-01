@@ -1850,13 +1850,24 @@ eb_moderate_scale_global_r <- function(scale_raw, d_eff, df_nom, eb_fit) {
 #'   \code{\link{aggregate_decon_panel}}. Set \code{FALSE} in batch jobs that
 #'   only persist tabular \code{panel}/\code{coefficients} outputs to release
 #'   operator matrices immediately after Stage-3 factor embedding.
+#' @param keep_trial_operators Keep the full trial resolution and whitening
+#'   matrices when returning a panel. Defaults to TRUE. FALSE retains the
+#'   embedded trial-resolution band (eight neighboring trials on each side).
+#'   Connectivity estimates can change, and exact transformation of newly
+#'   supplied covariates requires the retained matrices.
 #' @return With \code{map_dir}, a list containing the output directory and map manifest.
 #'   Otherwise a list with \code{coefficients} (per voxel/parcel, lag, and predictor
 #'   term), \code{summary} (averaged across usable units per lag and term),
 #'   optional \code{epochs}, optional \code{panel}, \code{lag_resolution},
 #'   \code{lag_error_cor}, \code{unit_error_cor}, \code{shared_error_model}
 #'   (when \code{shared_error_method = "poet_covreg"}), optional
-#'   \code{parcel_weights}, and \code{settings}.
+#'   \code{parcel_weights}, and \code{settings}. The fit is an ordinary list.
+#'   Its \code{unit_error_cor} field owns the exact-mode POET correlation.
+#'   Retained \code{run_trial_operators} contain a named \code{matrices} list
+#'   and \code{blocks} indexed by unit, lag and run. Each block records its
+#'   trial rows and the matrix keys for each operator role. Pass the fit to
+#'   downstream analyses, or use \code{\link{epoch_regression_table}} for a
+#'   standalone panel or coefficient table with the available operators.
 #' @details
 #'   \code{decon_epoch_regression()} bridges continuous regularized deconvolution
 #'   and trial-level cognitive neuroscience models in five stages:
@@ -1982,7 +1993,8 @@ decon_epoch_regression <- function(
   estimation = c("auto", "deconvolved", "forward"),
   keep_sem_operators = TRUE,
   map_dir = NULL,
-  block_size = 1024L
+  block_size = 1024L,
+  keep_trial_operators = TRUE
 ) {
   map_mode <- !is.null(map_dir)
   if (map_mode) {
@@ -2134,6 +2146,7 @@ decon_epoch_regression <- function(
   checkmate::assert_flag(return_epochs)
   checkmate::assert_flag(return_panel)
   checkmate::assert_flag(keep_sem_operators)
+  checkmate::assert_flag(keep_trial_operators)
   if (is.null(covariates) && !return_panel_supplied && !isTRUE(return_epochs)) {
     return_panel <- TRUE
   }
@@ -4453,6 +4466,7 @@ decon_epoch_regression <- function(
   row_k <- 0L
 
   lag_key_names <- sprintf("lag_%g", lags)
+  trial_pool <- if (return_panel && keep_trial_operators) new.env(parent = emptyenv()) else NULL
   run_trial_operators <- if (isTRUE(return_panel)) {
     stats::setNames(
       lapply(unit_ids, function(uid) stats::setNames(vector("list", n_lags), lag_key_names)),
@@ -5052,12 +5066,8 @@ decon_epoch_regression <- function(
               eb_whitened_y_epochs[[li]][rs_ok, vi] <- mean(yr_raw) + rel_zca_r * yr_zca
             }
             if (!is.null(run_trial_operators)) {
-              run_ops_ul[[r]] <- list(
-                ok_r_local = ok_r_local,
-                M_post = M_post_r,
-                M_conn = M_conn_r,
-                M_raw_op = M_raw_op_r,
-                Phi_zca = Phi_r
+              run_ops_ul[[r]] <- .epoch_trial_record(
+                trial_pool, ok_r_local, M_post_r, M_conn_r, M_raw_op_r, Phi_r
               )
             }
           }
@@ -5146,12 +5156,8 @@ decon_epoch_regression <- function(
           wr = wr
         )
         if (!is.null(run_ops_ul)) {
-          run_ops_ul[[r]] <- list(
-            ok_r_local = ok_r_local,
-            M_post = M_post_r,
-            M_conn = M_conn_r,
-            M_raw_op = M_raw_op_r,
-            Phi_zca = if (isTRUE(whiten_panel)) Phi_r else NULL
+          run_ops_ul[[r]] <- .epoch_trial_record(
+            trial_pool, ok_r_local, M_post_r, M_conn_r, M_raw_op_r, if (isTRUE(whiten_panel)) Phi_r else NULL
           )
         }
 
@@ -5534,9 +5540,6 @@ decon_epoch_regression <- function(
         }
       }
     }
-    attr(coef_df, "lag_error_cov") <- lag_error_cov
-    attr(coef_df, "lag_error_cor") <- lag_error_cor
-    attr(coef_df, "lag_resolution") <- lag_resolution
   }
 
   fmean <- function(x) if (any(is.finite(x))) mean(x[is.finite(x)]) else NA_real_
@@ -5631,6 +5634,9 @@ decon_epoch_regression <- function(
     unit_error_cor <- sem_fit$unit_error_cor
     shared_loading_vec <- sem_fit$shared_loading_vec
     shared_error_model <- sem_fit$shared_error_model
+    if (!is.null(shared_error_model$R_poet) && identical(shared_error_model$R_poet, unit_error_cor)) {
+      shared_error_model$R_poet <- NULL
+    }
     if (!is.null(sem_fit$run_panel_blocks)) {
       for (blk in sem_fit$run_panel_blocks) {
         rs_b <- starts[blk$orig_r]:ends[blk$orig_r]
@@ -5722,9 +5728,11 @@ decon_epoch_regression <- function(
           if (is.null(ops_vt)) next
           for (r_t in seq_len(n_runs)) {
             op_rt <- ops_vt[[r_t]]
-            if (is.null(op_rt) || is.null(op_rt$M_conn) || !length(op_rt$ok_r_local)) next
+            if (is.null(op_rt) || !length(op_rt$ok_r_local)) next
             rs_rt <- (starts[r_t]:ends[r_t])[op_rt$ok_r_local]
-            tres_arr_li[, rs_rt, vi_t] <- .encode_trial_res_band(op_rt$M_conn, max_lag = 8L, tr_nums = op_rt$ok_r_local)
+            tres_arr_li[, rs_rt, vi_t] <- if (keep_trial_operators) {
+              .encode_trial_res_band(trial_pool[[op_rt$M_conn]], max_lag = 8L, tr_nums = op_rt$ok_r_local)
+            } else op_rt$band
             has_any_tres <- TRUE
           }
         }
@@ -5765,15 +5773,6 @@ decon_epoch_regression <- function(
     panel_dt <- data.table::rbindlist(panel_list)
     panel_list <- NULL
     .medusa_mem_log("Panel assembled", sprintf("rows=%d", nrow(panel_dt)))
-    # Attach large shared structures via base attr<- before setalloccol() because
-    # data.table::setattr() deep-copies any value with refcount >= 2 (e.g. shared_error_model
-    # and run_trial_operators, which are also returned on the fit list).
-    attr(panel_dt, "lag_error_cov") <- lag_error_cov
-    attr(panel_dt, "lag_error_cor") <- lag_error_cor
-    attr(panel_dt, "lag_resolution") <- lag_resolution
-    attr(panel_dt, "unit_error_cor") <- unit_error_cor
-    attr(panel_dt, "shared_error_model") <- shared_error_model
-    attr(panel_dt, "run_trial_operators") <- run_trial_operators
     attr(panel_dt, "tr") <- fit$settings$tr
     attr(panel_dt, "raw_gain_by_lag_unit") <- gain_by_lag_voxel
     attr(panel_dt, "demix_target_trials") <- isTRUE(demix_target_trials)
@@ -5816,7 +5815,10 @@ decon_epoch_regression <- function(
     lag_resolution = lag_resolution,
     unit_error_cor = unit_error_cor,
     shared_error_model = shared_error_model,
-    run_trial_operators = run_trial_operators,
+    run_trial_operators = if (!is.null(trial_pool)) structure(
+      list(blocks = run_trial_operators, matrices = as.list(trial_pool)),
+      class = "medusa_trial_operators"
+    ) else NULL,
     settings = list(
       target_condition = target_condition,
       lags = lags,
@@ -5840,7 +5842,9 @@ decon_epoch_regression <- function(
       shared_error_method = shared_error_method,
       other_event_model = other_event_model,
       estimation = estimation,
-      estimation_used = estimation_used
+      estimation_used = estimation_used,
+      keep_sem_operators = keep_sem_operators,
+      keep_trial_operators = keep_trial_operators
     )
   )
 }
@@ -6998,34 +7002,27 @@ decon_connectivity_repair <- function(
     if (m_r <= 1L) return(NULL)
     tops_obj <- if (!is.null(subj_tops_map[[sid_key]])) subj_tops_map[[sid_key]] else tops_global
     if (!is.null(tops_obj) && is.list(tops_obj)) {
-      ops_u <- tops_obj[[as.character(reg_name)]]
-      if (!is.null(ops_u) && is.list(ops_u)) {
-        lag_key <- sprintf("lag_%g", lag_val)
-        ops_l <- ops_u[[lag_key]]
-        if (is.null(ops_l)) {
-          l_idx <- which(abs(all_lags_panel - lag_val) < 1e-6)[1L]
-          if (!is.na(l_idx) && length(ops_u) >= l_idx) ops_l <- ops_u[[l_idx]]
-        }
-        if (!is.null(ops_l) && is.list(ops_l)) {
-          op_r <- ops_l[[as.character(r_lbl)]]
-          if (is.null(op_r) && length(ops_l) == 1L && is.null(names(ops_l))) op_r <- ops_l[[1L]]
-          if (!is.null(op_r)) {
-            M_src <- if (identical(y_col, "decon_raw") && !is.null(op_r$M_raw_op)) {
-              op_r$M_raw_op
-            } else if (!is.null(op_r$M_conn)) {
-              op_r$M_conn
-            } else {
-              op_r$M_post
-            }
-            if (is.matrix(M_src) && !is.null(op_r$ok_r_local)) {
-              pos_m <- match(tr_nums, op_r$ok_r_local)
-              if (!anyNA(pos_m)) {
-                Q_mr <- diag(m_r) - matrix(1.0 / m_r, m_r, m_r)
-                if (length(pos_m) == nrow(M_src) && all(pos_m == seq_len(nrow(M_src)))) {
-                  return(M_src)
-                }
-                return(Q_mr %*% M_src[pos_m, pos_m, drop = FALSE] %*% Q_mr)
+      ops_l <- .epoch_trial_runs(tops_obj, as.character(reg_name), sprintf("lag_%g", lag_val),
+                                 which(abs(all_lags_panel - lag_val) < 1e-6)[1L])
+      if (!is.null(ops_l)) {
+        op_r <- ops_l[[as.character(r_lbl)]]
+        if (is.null(op_r) && length(ops_l) == 1L && is.null(names(ops_l))) op_r <- ops_l[[1L]]
+        if (!is.null(op_r)) {
+          M_src <- if (identical(y_col, "decon_raw") && !is.null(op_r$M_raw_op)) {
+            op_r$M_raw_op
+          } else if (!is.null(op_r$M_conn)) {
+            op_r$M_conn
+          } else {
+            op_r$M_post
+          }
+          if (is.matrix(M_src) && !is.null(op_r$ok_r_local)) {
+            pos_m <- match(tr_nums, op_r$ok_r_local)
+            if (!anyNA(pos_m)) {
+              Q_mr <- diag(m_r) - matrix(1.0 / m_r, m_r, m_r)
+              if (length(pos_m) == nrow(M_src) && all(pos_m == seq_len(nrow(M_src)))) {
+                return(M_src)
               }
+              return(Q_mr %*% M_src[pos_m, pos_m, drop = FALSE] %*% Q_mr)
             }
           }
         }
@@ -7189,7 +7186,7 @@ decon_connectivity_repair <- function(
             !any(is.na(g_cand_sem)) && !any(is.na(l_cand_sem))) {
           rs_sem <- sem$runs[[r_pos]]
           tr_idx <- sub_dt$trial[idx_r]
-          if (all(tr_idx >= 1L & tr_idx <= rs_sem$m_target)) {
+          if (!is.null(rs_sem$U_strata) && all(tr_idx >= 1L & tr_idx <= rs_sem$m_target)) {
             sT <- rs_sem$s_idx[g_T]
             s_cand_sem <- rs_sem$s_idx[g_cand_sem]
             if (!is.na(sT) && !any(is.na(s_cand_sem))) {
@@ -9096,12 +9093,7 @@ medusa_multilag_infer <- function(
   get_run_trial_ops <- function(sid_chr, u_id_chr, li_idx) {
     ops_root <- if (!is.null(subj_trial_ops[[sid_chr]])) subj_trial_ops[[sid_chr]] else global_trial_ops
     if (is.null(ops_root) || !is.list(ops_root)) return(NULL)
-    ops_u <- ops_root[[u_id_chr]]
-    if (is.null(ops_u) && length(ops_root) == 1L) ops_u <- ops_root[[1L]]
-    if (is.null(ops_u) || !is.list(ops_u)) return(NULL)
-    if (!is.null(ops_u[[lag_key_names[li_idx]]])) return(ops_u[[lag_key_names[li_idx]]])
-    if (length(ops_u) >= li_idx) return(ops_u[[li_idx]])
-    NULL
+    .epoch_trial_runs(ops_root, u_id_chr, lag_key_names[li_idx], li_idx, singleton = TRUE)
   }
 
   coef_out_list <- list()
