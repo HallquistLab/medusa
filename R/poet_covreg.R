@@ -4251,14 +4251,14 @@ aggregate_decon_panel <- function(
   # Refresh parcel-level tau2_bio, reliability_trial, decon_eb, precision_weight, precision_weight_cohort, and precision_weight_op
   if (all(c("decon_demixed", "se_demixed") %in% names(out_dt))) {
     out_dt[, c("tau2_bio", "reliability_trial", "decon_eb", "precision_weight", "precision_weight_cohort", "precision_weight_op") := {
-      y_c <- decon_demixed - ave(decon_demixed, get(run_col), FUN = function(z) mean(z, na.rm = TRUE))
+      y_c <- decon_demixed - stats::ave(decon_demixed, get(run_col), FUN = function(z) mean(z, na.rm = TRUE))
       s2 <- se_demixed^2
       ok <- is.finite(y_c) & is.finite(s2) & (s2 > 0)
       if (any(ok)) {
         t2 <- max(0.0, mean(y_c[ok]^2) - mean(s2[ok]))
         fl <- 0.10 * stats::median(s2[ok])
         rel <- t2 / pmax(t2 + s2, 1e-12)
-        mu_r <- ave(decon_demixed, get(run_col), FUN = function(z) mean(z, na.rm = TRUE))
+        mu_r <- stats::ave(decon_demixed, get(run_col), FUN = function(z) mean(z, na.rm = TRUE))
         eb_v <- mu_r + rel * y_c
         pw_c <- 1.0 / pmax(t2 + fl + s2, 1e-12)
         pw <- pw_c / mean(pw_c[ok])

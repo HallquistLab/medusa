@@ -114,5 +114,6 @@ test_that("cross-run graph HRF, rwls Woodbury whitening, and POET epoch regressi
 
   expect_equal(la_calls, 0L)
   expect_true(is.data.frame(reg$coefficients))
-  expect_equal(nrow(reg$coefficients), n_v * 2L)
+  expect_equal(nrow(reg$coefficients), n_v)
+  expect_identical(unique(reg$coefficients$term), "mod")
 })

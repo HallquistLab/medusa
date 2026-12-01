@@ -30,7 +30,7 @@ if (getRversion() >= "2.15.1") {
     "lag_noise_vec", "model", "model_name", "name", "outcome", "p.value", "peak_delay",
     "psi_seed_proj", "psi_t0_proj", "rel_seed_trial", "rel_t0_trial",
     "residuals", "rhs", "run",
-    "se_demixed", "se_raw", "se_seed", "se_targ", "se_targ_t0",
+    "se_demixed", "se_raw", "se_seed", "se_targ", "se_targ_t0", "se_whitened",
     "seed_c", "seed_c_raw", "seed_eb_c", "seed_val",
     "shared_noise_loading", "shared_noise_vec",
     "si", "split", "std.error",

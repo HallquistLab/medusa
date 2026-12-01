@@ -2350,7 +2350,7 @@ hrf_build_modulated_design <- function(n_obs, ev, mod_mat, tr, offset, kernels, 
         }
       }
     } else {
-      mc <- mj - ave(mj, cond_cols, FUN = mean)
+      mc <- mj - stats::ave(mj, cond_cols, FUN = mean)
       sd_c <- stats::sd(mc)
       if (is.finite(sd_c) && sd_c > 1e-8) {
         w_cols[[length(w_cols) + 1L]] <- mc / sd_c
