@@ -964,6 +964,157 @@ medusa_eval_sem_bilinear_mat <- function(U_L, U_R, V_L, V_R, rs_sem, sem, g, h) 
   )
 }
 
+# Certified adaptive clustering of parcel signatures in actual per-run tied X_diag design space.
+# Uses exact pairwise Gram distances across all runs and active tied columns (capturing HRF shape,
+# nuisance Q, AR/MA whitening W_b, and run-specific Woodbury/rWLS simultaneously) to select G_rep
+# adaptively, choose exact weighted PAM medoids, and certify per-unit relative design error.
+.poet_cluster_design_space <- function(
+  X_diag_cache,
+  XtX_diag_sig,
+  A_tie_use,
+  sig_idx,
+  rep_unit_for_sig,
+  max_groups = 24L,
+  design_tol = 0.025
+) {
+  P <- length(sig_idx)
+  G_sig <- length(rep_unit_for_sig)
+  n_runs_act <- length(X_diag_cache)
+  max_groups <- max(1L, min(as.integer(max_groups), G_sig))
+  design_tol <- max(0.0, as.numeric(design_tol))
+
+  if (G_sig <= 1L || n_runs_act == 0L || ncol(A_tie_use) == 0L) {
+    return(list(
+      G_rep = 1L,
+      rep_grp = rep(1L, P),
+      rep_u_vec = as.integer(rep_unit_for_sig[1L]),
+      unit_design_err = numeric(P),
+      outlier_units = integer(0L),
+      max_rel_err = 0.0,
+      q95_rel_err = 0.0
+    ))
+  }
+
+  # Pooled per-column RMS norm across signatures in the tied basis (so static and dynamic cols have equal weight)
+  n_p <- ncol(A_tie_use)
+  col_norm2 <- matrix(0.0, G_sig, n_p)
+  for (a in seq_len(G_sig)) {
+    XtX_t <- crossprod(A_tie_use, XtX_diag_sig[[a]] %*% A_tie_use)
+    col_norm2[a, ] <- pmax(0.0, diag(XtX_t))
+  }
+  col_rms2 <- colMeans(col_norm2)
+  act_cols <- which(is.finite(col_rms2) & col_rms2 > 1e-10)
+
+  if (!length(act_cols)) {
+    return(list(
+      G_rep = 1L,
+      rep_grp = rep(1L, P),
+      rep_u_vec = as.integer(rep_unit_for_sig[1L]),
+      unit_design_err = numeric(P),
+      outlier_units = integer(0L),
+      max_rel_err = 0.0,
+      q95_rel_err = 0.0
+    ))
+  }
+
+  # Exact G_sig x G_sig Gram matrix across all runs and active tied columns (< 15 MB peak RAM at G_sig = 444)
+  inv_sc <- 1.0 / sqrt(col_rms2[act_cols])
+  Gram <- matrix(0.0, G_sig, G_sig)
+  for (r in seq_len(n_runs_act)) {
+    Xr_list <- X_diag_cache[[r]]
+    if (length(Xr_list) < G_sig || is.null(Xr_list[[1L]])) next
+    nr_r <- nrow(Xr_list[[1L]])
+    if (nr_r == 0L) next
+    for (ic in seq_along(act_cols)) {
+      c_idx <- act_cols[ic]
+      a_col <- A_tie_use[, c_idx]
+      nz <- which(abs(a_col) > 0.0)
+      if (!length(nz)) next
+      M_rc <- matrix(0.0, nr_r, G_sig)
+      if (length(nz) == 1L) {
+        j1 <- nz[1L]
+        w1 <- a_col[j1] * inv_sc[ic]
+        for (a in seq_len(G_sig)) M_rc[, a] <- Xr_list[[a]][, j1] * w1
+      } else {
+        w_nz <- a_col[nz] * inv_sc[ic]
+        for (a in seq_len(G_sig)) {
+          M_rc[, a] <- as.numeric(Xr_list[[a]][, nz, drop = FALSE] %*% w_nz)
+        }
+      }
+      Gram <- Gram + crossprod(M_rc)
+    }
+  }
+
+  diag_g <- pmax(diag(Gram), 0.0)
+  d2_mat <- outer(diag_g, diag_g, "+") - 2.0 * Gram
+  d2_mat <- 0.5 * (d2_mat + t(d2_mat))
+  d2_mat[d2_mat < 0.0] <- 0.0
+  diag(d2_mat) <- 0.0
+
+  if (max(d2_mat) <= 1e-14) {
+    return(list(
+      G_rep = 1L,
+      rep_grp = rep(1L, P),
+      rep_u_vec = as.integer(rep_unit_for_sig[1L]),
+      unit_design_err = numeric(P),
+      outlier_units = integer(0L),
+      max_rel_err = 0.0,
+      q95_rel_err = 0.0
+    ))
+  }
+
+  # Exact Euclidean distance for Ward's ward.D2, plus self-normalized relative L2 error for certification
+  dist_euclid <- sqrt(d2_mat / length(act_cols))
+  hc <- stats::hclust(stats::as.dist(dist_euclid), method = "ward.D2")
+  sig_counts <- as.numeric(tabulate(sig_idx, nbins = G_sig))
+  sig_counts[sig_counts < 1.0] <- 1.0
+
+  G_cand <- unique(sort(c(
+    pmin(max_groups, c(2L, 4L, 8L, 12L, 16L, 24L, 32L)),
+    max_groups
+  )))
+  G_cand <- G_cand[G_cand >= 1L & G_cand <= max_groups]
+
+  best_K <- G_cand[1L]
+  best_grp_sig <- integer(G_sig)
+  best_med_sig <- integer(0L)
+  best_err_sig <- rep(Inf, G_sig)
+
+  for (K in G_cand) {
+    grp_sig <- if (K >= G_sig) seq_len(G_sig) else as.integer(stats::cutree(hc, k = K))
+    med_sig <- integer(K)
+    err_sig <- numeric(G_sig)
+    for (k in seq_len(K)) {
+      idx_k <- which(grp_sig == k)
+      if (length(idx_k) == 1L) {
+        med_k <- idx_k[1L]
+      } else {
+        w_dist <- as.numeric(dist_euclid[idx_k, idx_k, drop = FALSE] %*% sig_counts[idx_k])
+        med_k <- idx_k[which.min(w_dist)[1L]]
+      }
+      med_sig[k] <- med_k
+      denom_k <- pmax(diag_g[idx_k], diag_g[med_k], 1e-12)
+      err_sig[idx_k] <- sqrt(d2_mat[idx_k, med_k] / denom_k)
+    }
+    best_K <- K
+    best_grp_sig <- grp_sig
+    best_med_sig <- med_sig
+    best_err_sig <- err_sig
+    if (max(err_sig) <= design_tol) break
+  }
+
+  unit_err <- as.numeric(best_err_sig[sig_idx])
+  list(
+    G_rep = as.integer(best_K),
+    rep_grp = as.integer(best_grp_sig[sig_idx]),
+    rep_u_vec = as.integer(rep_unit_for_sig[best_med_sig]),
+    unit_design_err = unit_err,
+    outlier_units = which(unit_err > design_tol),
+    max_rel_err = max(unit_err),
+    q95_rel_err = as.numeric(stats::quantile(unit_err, probs = 0.95, names = FALSE))
+  )
+}
+
 # Core v3 POET + Multi-Lag Toeplitz & General-W_s Covariance-Regression Engine
 medusa_fit_shared_error_covreg <- function(
   deconvolution,
@@ -987,7 +1138,13 @@ medusa_fit_shared_error_covreg <- function(
   keep_sem_operators = TRUE,
   max_exact_units = 512L,
   embed_rank = 24L,
-  k_max_poet = 12L
+  k_max_poet = 12L,
+  rep_trigger_pairs = getOption("medusa.poet_rep_trigger_pairs", 240L),
+  rep_max_groups = getOption("medusa.poet_rep_max_groups", 24L),
+  rep_design_tol = getOption("medusa.poet_rep_design_tol", 0.025),
+  rep_exact_local_max = getOption("medusa.poet_rep_exact_local_max", 500L),
+  rep_exact_topz_per_cov = getOption("medusa.poet_rep_exact_topz_per_cov", 25L),
+  rep_exact_outlier_max = getOption("medusa.poet_rep_exact_outlier_max", 300L)
 ) {
   fit <- deconvolution$hrf_fit
   settings <- deconvolution$settings
@@ -2178,27 +2335,43 @@ medusa_fit_shared_error_covreg <- function(
       sb_v <- pmax(sig_idx[active_off[, 1L]], sig_idx[active_off[, 2L]])
       unique(paste0(sa_v[sa_v != sb_v], ":", sb_v[sa_v != sb_v]))
     } else character(0L)
-    dense_rep_mode <- (length(u_off_keys) > 240L)
+    dense_rep_mode <- is.finite(rep_trigger_pairs) && (length(u_off_keys) > as.integer(rep_trigger_pairs))
     X_rep_runs <- NULL
     XtX_rep <- NULL
     Xty_bulk <- NULL
+    G_rep <- 0L
+    rep_grp <- integer(P)
+    rep_u_vec <- integer(0L)
+    unit_design_err <- numeric(P)
+    outlier_units <- integer(0L)
+    rep_max_rel_err <- 0.0
+    rep_q95_rel_err <- 0.0
+    rep_n_exact_local_tot <- 0L
+    rep_n_exact_topz_tot <- 0L
+    rep_n_exact_outlier_tot <- 0L
+    rep_n_exact_nonhac_tot <- 0L
+    rep_n_hac_tot <- 0L
+    rep_n_fast_only_tot <- 0L
 
     if (dense_rep_mode) {
       t0_rep <- proc.time()[3L]
-      feat_u <- cbind(
-        scale(vapply(seq_len(P), function(g) mean(vapply(seq_len(n_runs_act), function(r) run_store[[r]]$df_strata[s_mat[g, r]], numeric(1L))), numeric(1L))),
-        scale(vapply(seq_len(P), function(g) mean(vapply(seq_len(n_runs_act), function(r) run_store[[r]]$c_strata[s_mat[g, r]], numeric(1L))), numeric(1L))),
-        scale(vapply(seq_len(P), function(g) mean(vapply(seq_len(n_runs_act), function(r) run_store[[r]]$kpeak_strata[s_mat[g, r]], numeric(1L))), numeric(1L)))
+      rep_cl <- .poet_cluster_design_space(
+        X_diag_cache = X_diag_cache,
+        XtX_diag_sig = XtX_diag_sig,
+        A_tie_use = A_tie_use,
+        sig_idx = sig_idx,
+        rep_unit_for_sig = rep_unit_for_sig,
+        max_groups = rep_max_groups,
+        design_tol = rep_design_tol
       )
-      feat_u[!is.finite(feat_u)] <- 0.0
-      G_rep <- min(8L, G_sig)
-      ord_f <- order(round(feat_u[, 1L] + 0.5 * feat_u[, 2L] + 0.25 * feat_u[, 3L], 9L))
-      rep_grp <- integer(P)
-      rep_grp[ord_f] <- as.integer(ceiling(seq_len(P) * G_rep / P))
-      rep_u_vec <- vapply(seq_len(G_rep), function(k) {
-        idx_k <- which(rep_grp == k)
-        idx_k[ceiling(length(idx_k) / 2.0)]
-      }, integer(1L))
+      G_rep <- rep_cl$G_rep
+      rep_grp <- rep_cl$rep_grp
+      rep_u_vec <- rep_cl$rep_u_vec
+      unit_design_err <- rep_cl$unit_design_err
+      outlier_units <- rep_cl$outlier_units
+      rep_max_rel_err <- rep_cl$max_rel_err
+      rep_q95_rel_err <- rep_cl$q95_rel_err
+
       rep_ka <- unlist(lapply(seq_len(G_rep), function(ka) rep.int(ka, G_rep - ka + 1L)), use.names = FALSE)
       rep_kb <- unlist(lapply(seq_len(G_rep), function(ka) seq.int(ka, G_rep)), use.names = FALSE)
       rep_lin <- (rep_ka - 1L) * G_rep + rep_kb
@@ -2234,7 +2407,11 @@ medusa_fit_shared_error_covreg <- function(
       lp_runs_rep <- NULL
       .medusa_mem_log(
         "POET Stage C rep/Xty_bulk done",
-        sprintf("u_off=%d G_rep=%d rep_slots=%d elapsed=%.2fs", length(u_off_keys), G_rep, length(rep_lin), proc.time()[3L] - t0_rep)
+        sprintf(
+          "u_off=%d G_rep=%d/%d rep_slots=%d max_err=%.4f n_out=%d elapsed=%.2fs",
+          length(u_off_keys), G_rep, G_sig, length(rep_lin),
+          rep_max_rel_err, length(outlier_units), proc.time()[3L] - t0_rep
+        )
       )
     }
 
@@ -2353,8 +2530,11 @@ medusa_fit_shared_error_covreg <- function(
         )
       }
 
-      # 2. Fit active off-diagonal pairs: fast vectorized C++ pass for rep-mode non-HAC pairs
-      #    (zero X_runs memory), plus bounded <= 512-pair chunks for exact / HAC pairs.
+      # 2. Fit active off-diagonal pairs:
+      #    - Non-dense mode: 100% exact on every active pair.
+      #    - Dense rep mode (certified 2-pass): Pass 1 screens all non-HAC pairs in vectorized C++
+      #      using certified design-space medoids; Pass 2 promotes to 100% exact: all <= 120 HAC pairs,
+      #      top |S_local| pairs, top |Z| gate-driving pairs per dynamic covariate, and outlier-parcel pairs.
       n_off_act <- nrow(off_pairs_C)
       if (n_off_act > 0L) {
         ia_off_all <- off_pairs_C[, 1L]
@@ -2364,11 +2544,6 @@ medusa_fit_shared_error_covreg <- function(
         sa_off_all <- pmin(sig_idx[g_off_all], sig_idx[h_off_all])
         sb_off_all <- pmax(sig_idx[g_off_all], sig_idx[h_off_all])
         hac_off_all <- hac_mask_C[off_pairs_C]
-        exact_off_all <- if (!dense_rep_mode) {
-          rep(TRUE, n_off_act)
-        } else {
-          abs(poet_fit$S_local[cbind(g_off_all, h_off_all)]) > 1e-5
-        }
 
         nC2 <- nC * nC
         dim(B_raw_C) <- c(M_dyn, nC2)
@@ -2417,51 +2592,140 @@ medusa_fit_shared_error_covreg <- function(
           }
         }
 
-        fast_kk <- which(!exact_off_all & !hac_off_all)
-        if (length(fast_kk) > 0L) {
-          t0_fast <- proc.time()[3L]
-          rep_slot_lut <- integer(G_rep * G_rep)
-          fast_XtX_list <- list()
-          for (ka in seq_len(G_rep)) {
-            for (kb in seq.int(ka, G_rep)) {
-              idr <- (ka - 1L) * G_rep + kb
-              sid <- length(fast_XtX_list) + 1L
-              fast_XtX_list[[sid]] <- XtX_rep[[idr]]
-              rep_slot_lut[idr] <- sid
+        if (!dense_rep_mode) {
+          exact_off_all <- rep(TRUE, n_off_act)
+        } else {
+          # Pass 1: Fast vectorized rep-mode screen on all non-HAC off-diagonal pairs
+          fast_screen_kk <- which(!hac_off_all)
+          if (length(fast_screen_kk) > 0L) {
+            t0_fast <- proc.time()[3L]
+            rep_slot_lut <- integer(G_rep * G_rep)
+            fast_XtX_list <- list()
+            for (ka in seq_len(G_rep)) {
+              for (kb in seq.int(ka, G_rep)) {
+                idr <- (ka - 1L) * G_rep + kb
+                sid <- length(fast_XtX_list) + 1L
+                fast_XtX_list[[sid]] <- XtX_rep[[idr]]
+                rep_slot_lut[idr] <- sid
+              }
+            }
+            fast_X_empty <- vector("list", length(fast_XtX_list))
+            ka_f <- pmin(rep_grp[g_off_all[fast_screen_kk]], rep_grp[h_off_all[fast_screen_kk]])
+            kb_f <- pmax(rep_grp[g_off_all[fast_screen_kk]], rep_grp[h_off_all[fast_screen_kk]])
+            slot_f_all <- rep_slot_lut[(ka_f - 1L) * G_rep + kb_f]
+            dim(Xty_bulk) <- c(B_tot, P * P)
+            fast_chunk_sz <- 4096L
+            n_f_ch <- as.integer(ceiling(length(fast_screen_kk) / fast_chunk_sz))
+            for (fc_i in seq_len(n_f_ch)) {
+              f_span <- seq.int((fc_i - 1L) * fast_chunk_sz + 1L, min(length(fast_screen_kk), fc_i * fast_chunk_sz))
+              kk_f <- fast_screen_kk[f_span]
+              gf <- g_off_all[kk_f]; hf <- h_off_all[kk_f]
+              rhs_f <- Xty_bulk[, gf + (hf - 1L) * P, drop = FALSE]
+              fit_f <- poet_fit_pair_batch_cpp(
+                E_runs_list, adj_runs_list, lp_runs_list,
+                fast_XtX_list, fast_X_empty, A_tie_use,
+                L_max, L_act, M_dyn, M_core_c, as.integer(vc_col_idx),
+                sig0_sd, R_poet,
+                as.integer(gf), as.integer(hf), as.integer(slot_f_all[f_span]),
+                rep(FALSE, length(kk_f)), rep(TRUE, length(kk_f)), rhs_f
+              )
+              scatter_off_fit(kk_f, fit_f)
+            }
+            dim(Xty_bulk) <- c(B_tot, P, P)
+            if (nC >= 16L || C_idx == 1L) {
+              .medusa_mem_log(
+                "POET Stage D fast_rep fit done",
+                sprintf("comp=%d n_fast=%d elapsed=%.2fs", C_idx, length(fast_screen_kk), proc.time()[3L] - t0_fast)
+              )
             }
           }
-          fast_X_empty <- vector("list", length(fast_XtX_list))
-          ka_f <- pmin(rep_grp[g_off_all[fast_kk]], rep_grp[h_off_all[fast_kk]])
-          kb_f <- pmax(rep_grp[g_off_all[fast_kk]], rep_grp[h_off_all[fast_kk]])
-          slot_f_all <- rep_slot_lut[(ka_f - 1L) * G_rep + kb_f]
-          dim(Xty_bulk) <- c(B_tot, P * P)
-          fast_chunk_sz <- 4096L
-          n_f_ch <- as.integer(ceiling(length(fast_kk) / fast_chunk_sz))
-          for (fc_i in seq_len(n_f_ch)) {
-            f_span <- seq.int((fc_i - 1L) * fast_chunk_sz + 1L, min(length(fast_kk), fc_i * fast_chunk_sz))
-            kk_f <- fast_kk[f_span]
-            gf <- g_off_all[kk_f]; hf <- h_off_all[kk_f]
-            rhs_f <- Xty_bulk[, gf + (hf - 1L) * P, drop = FALSE]
-            fit_f <- poet_fit_pair_batch_cpp(
-              E_runs_list, adj_runs_list, lp_runs_list,
-              fast_XtX_list, fast_X_empty, A_tie_use,
-              L_max, L_act, M_dyn, M_core_c, as.integer(vc_col_idx),
-              sig0_sd, R_poet,
-              as.integer(gf), as.integer(hf), as.integer(slot_f_all[f_span]),
-              rep(FALSE, length(kk_f)), rep(TRUE, length(kk_f)), rhs_f
-            )
-            scatter_off_fit(kk_f, fit_f)
+
+          # Certified Pass-2 exact promotion set:
+          # (a) All <= 120 HAC pairs
+          exact_off_all <- hac_off_all
+
+          # (b) Top rep_exact_local_max strongest |S_local| > 1e-5 pairs
+          s_loc_abs <- abs(poet_fit$S_local[cbind(g_off_all, h_off_all)])
+          s_nz <- which(s_loc_abs > 1e-5)
+          if (length(s_nz) > 0L) {
+            n_loc_cap <- if (is.null(rep_exact_local_max) || !is.finite(rep_exact_local_max)) {
+              length(s_nz)
+            } else {
+              max(0L, as.integer(rep_exact_local_max))
+            }
+            if (n_loc_cap > 0L) {
+              keep_loc <- if (length(s_nz) > n_loc_cap) {
+                s_nz[utils::head(order(s_loc_abs[s_nz], decreasing = TRUE), n_loc_cap)]
+              } else {
+                s_nz
+              }
+              exact_off_all[keep_loc] <- TRUE
+              rep_n_exact_local_tot <- rep_n_exact_local_tot + length(keep_loc)
+            }
           }
-          dim(Xty_bulk) <- c(B_tot, P, P)
-          if (nC >= 16L || C_idx == 1L) {
-            .medusa_mem_log(
-              "POET Stage D fast_rep fit done",
-              sprintf("comp=%d n_fast=%d elapsed=%.2fs", C_idx, length(fast_kk), proc.time()[3L] - t0_fast)
-            )
+
+          # (c) Top |Z| (and signed R*Z) gate-driving pairs among |R_C| >= 0.10 per dynamic covariate
+          r_off_vec <- R_C[off_pairs_C]
+          cand_gate_kk <- which(abs(r_off_vec) >= 0.10 & !hac_off_all)
+          n_topz_cap <- if (is.null(rep_exact_topz_per_cov) || !is.finite(rep_exact_topz_per_cov)) {
+            length(cand_gate_kk)
+          } else {
+            max(0L, as.integer(rep_exact_topz_per_cov))
           }
+          if (length(cand_gate_kk) > 0L && n_topz_cap > 0L && M_dyn > 0L) {
+            lin_cand <- ia_off_all[cand_gate_kk] + (ib_off_all[cand_gate_kk] - 1L) * nC
+            r_sgn_cand <- sign(r_off_vec[cand_gate_kk])
+            topz_union <- integer(0L)
+            k_abs <- min(length(cand_gate_kk), n_topz_cap)
+            k_pos <- min(length(cand_gate_kk), max(10L, as.integer(ceiling(n_topz_cap / 2.0))))
+            for (j in seq_len(M_dyn)) {
+              zj_c <- Z_C[j, lin_cand]
+              zj_abs <- ifelse(is.finite(zj_c), abs(zj_c), -Inf)
+              topz_union <- c(topz_union, cand_gate_kk[order(zj_abs, decreasing = TRUE)[seq_len(k_abs)]])
+              if (j == 1L || j %in% vc_pos_idx) {
+                zj_pos <- ifelse(is.finite(zj_c), r_sgn_cand * zj_c, -Inf)
+                topz_union <- c(topz_union, cand_gate_kk[order(zj_pos, decreasing = TRUE)[seq_len(k_pos)]])
+              }
+            }
+            if (n_vc_c >= 1L && M_core_c >= 1L) {
+              for (jc0 in seq_len(M_core_c)) {
+                zja_c <- Z_core_al_C[jc0, lin_cand]
+                zja_abs <- ifelse(is.finite(zja_c), abs(zja_c), -Inf)
+                topz_union <- c(topz_union, cand_gate_kk[order(zja_abs, decreasing = TRUE)[seq_len(k_pos)]])
+              }
+            }
+            topz_new <- setdiff(unique(topz_union), which(exact_off_all))
+            if (length(topz_new) > 0L) {
+              exact_off_all[topz_new] <- TRUE
+              rep_n_exact_topz_tot <- rep_n_exact_topz_tot + length(topz_new)
+            }
+          }
+
+          # (d) Outlier-parcel pairs exceeding rep_design_tol (prioritized by error * (|R| + 0.1))
+          n_out_cap <- if (is.null(rep_exact_outlier_max) || !is.finite(rep_exact_outlier_max)) {
+            n_off_act
+          } else {
+            max(0L, as.integer(rep_exact_outlier_max))
+          }
+          if (length(outlier_units) > 0L && n_out_cap > 0L) {
+            pair_err <- pmax(unit_design_err[g_off_all], unit_design_err[h_off_all])
+            out_cand <- which(pair_err > rep_design_tol & !exact_off_all)
+            if (length(out_cand) > 0L) {
+              keep_out <- if (length(out_cand) > n_out_cap) {
+                prio <- pair_err[out_cand] * (abs(r_off_vec[out_cand]) + 0.1)
+                out_cand[utils::head(order(prio, decreasing = TRUE), n_out_cap)]
+              } else {
+                out_cand
+              }
+              exact_off_all[keep_out] <- TRUE
+              rep_n_exact_outlier_tot <- rep_n_exact_outlier_tot + length(keep_out)
+            }
+          }
+          rep_n_fast_only_tot <- rep_n_fast_only_tot + sum(!exact_off_all & !hac_off_all)
         }
 
         exact_nonhac_kk <- which(exact_off_all & !hac_off_all)
+        rep_n_exact_nonhac_tot <- rep_n_exact_nonhac_tot + length(exact_nonhac_kk)
         if (length(exact_nonhac_kk) > 0L) {
           t0_en <- proc.time()[3L]
           sa_en <- sa_off_all[exact_nonhac_kk]
@@ -2506,6 +2770,7 @@ medusa_fit_shared_error_covreg <- function(
         }
 
         hac_kk <- which(hac_off_all)
+        rep_n_hac_tot <- rep_n_hac_tot + length(hac_kk)
         if (length(hac_kk) > 0L) {
           t0_hac <- proc.time()[3L]
           nb_h <- length(hac_kk)
@@ -2888,8 +3153,9 @@ medusa_fit_shared_error_covreg <- function(
     .medusa_mem_log(
       "POET Stage D done",
       sprintf(
-        "n_comp=%d max_comp=%d use_mlag=%s",
-        length(comp_list), if (length(comp_list)) max(lengths(comp_list)) else 0L, use_mlag
+        "n_comp=%d max_comp=%d use_mlag=%s dense_rep=%s G_rep=%d max_err=%.4f n_ex=%d n_hac=%d n_fast=%d",
+        length(comp_list), if (length(comp_list)) max(lengths(comp_list)) else 0L, use_mlag,
+        dense_rep_mode, G_rep, rep_max_rel_err, rep_n_exact_nonhac_tot, rep_n_hac_tot, rep_n_fast_only_tot
       )
     )
 
@@ -2913,6 +3179,20 @@ medusa_fit_shared_error_covreg <- function(
       sig0_rob = sig0_rob,
       Gamma_stat_gated = Gamma_stat_gated,
       B_dyn_gated = B_dyn_gated,
+      rep_diagnostics = list(
+        dense_rep_mode = dense_rep_mode,
+        G_rep = G_rep,
+        G_sig = G_sig,
+        max_rel_design_err = rep_max_rel_err,
+        q95_rel_design_err = rep_q95_rel_err,
+        n_outlier_units = length(outlier_units),
+        n_exact_local = rep_n_exact_local_tot,
+        n_exact_topz = rep_n_exact_topz_tot,
+        n_exact_outlier = rep_n_exact_outlier_tot,
+        n_exact_nonhac = rep_n_exact_nonhac_tot,
+        n_hac = rep_n_hac_tot,
+        n_fast_only = rep_n_fast_only_tot
+      ),
       runs = vector("list", n_runs_act)
     )
 

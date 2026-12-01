@@ -1274,3 +1274,156 @@ test_that("v3 single-threaded dense-tiled and hoisted factored C++ pair engines 
     expect_lt(max(abs(fit_exact$R_sd_flat - fit_ref$R_sd_flat)), 1e-11)
   }
 })
+
+test_that("v3 certified adaptive dense_rep_mode clusters in per-run X_diag space and aligns with 100% exact", {
+  set.seed(20261202L)
+
+  # 1. Direct unit test of .poet_cluster_design_space():
+  #    - Identical signatures collapse to G_rep = 1 with zero error
+  #    - Run-specific differences (matching run-averaged mean, opposite run 1 vs run 2 patterns)
+  #      are detected and separated; outlier signature is flagged when exceeding design_tol
+  n_obs <- 60L; B_tot <- 4L
+  A_tie <- diag(B_tot)
+  base_X <- matrix(rnorm(n_obs * B_tot), n_obs, B_tot)
+  X_hom <- list(replicate(10L, base_X, simplify = FALSE), replicate(10L, base_X, simplify = FALSE))
+  XtX_hom <- replicate(10L, 2.0 * crossprod(base_X), simplify = FALSE)
+  cl_hom <- medusa:::.poet_cluster_design_space(X_hom, XtX_hom, A_tie, seq_len(10L), seq_len(10L), max_groups = 8L, design_tol = 0.02)
+  expect_identical(cl_hom$G_rep, 1L)
+  expect_equal(cl_hom$max_rel_err, 0.0, tolerance = 1e-12)
+  expect_length(cl_hom$outlier_units, 0L)
+
+  # Run-specific shift: units 1..5 perturbed in run 1 only, units 6..10 in run 2 only, unit 11 is an outlier
+  delta_X <- matrix(rnorm(n_obs * B_tot), n_obs, B_tot) * 0.35
+  out_X <- matrix(rnorm(n_obs * B_tot), n_obs, B_tot) * 1.5
+  X_r1 <- c(replicate(5L, base_X + delta_X, simplify = FALSE),
+            replicate(5L, base_X, simplify = FALSE),
+            list(base_X + out_X))
+  X_r2 <- c(replicate(5L, base_X, simplify = FALSE),
+            replicate(5L, base_X + delta_X, simplify = FALSE),
+            list(base_X - out_X))
+  XtX_het <- lapply(seq_len(11L), function(a) crossprod(X_r1[[a]]) + crossprod(X_r2[[a]]))
+  cl_sep <- medusa:::.poet_cluster_design_space(list(X_r1, X_r2), XtX_het, A_tie, seq_len(11L), seq_len(11L), max_groups = 8L, design_tol = 0.02)
+  # Groups 1..5 and 6..10 must not be merged despite identical 2-run average!
+  expect_length(intersect(cl_sep$rep_grp[1:5], cl_sep$rep_grp[6:10]), 0L)
+  expect_lte(cl_sep$max_rel_err, 0.02)
+  # With max_groups = 2 across 3 distinct patterns, the forced merge must flag outlier_units > 0
+  cl_out <- medusa:::.poet_cluster_design_space(list(X_r1, X_r2), XtX_het, A_tie, seq_len(11L), seq_len(11L), max_groups = 2L, design_tol = 0.05)
+  expect_gt(length(cl_out$outlier_units), 0L)
+  expect_gt(cl_out$max_rel_err, 0.05)
+
+  # 2. End-to-end heterogeneous multi-run mixed-parcel fit (P = 36 -> 630 off-diag pairs > 240 trigger):
+  #    Compare Certified Adaptive Option A (default) vs 100% Exact (rep_trigger_pairs = Inf)
+  P <- 36L; n_time <- 180L; tr <- 1.0
+  lib <- hrf_library(tr, peak_delays = seq(4.2, 6.8, length.out = 8L), dispersions = c(0.9, 1.1), undershoot_ratios = 6)
+  tev <- seq(10, 160, by = 12)
+  events <- stats::setNames(
+    lapply(1:2, function(r) data.frame(onset = tev, duration = 0.0, condition = rep(c("dec", "fb"), length.out = length(tev)))),
+    c("run1", "run2")
+  )
+  n_vox <- 2L * P
+  p_grp <- stats::setNames(rep(sprintf("p%02d", seq_len(P)), each = 2L), sprintf("v%03d", seq_len(n_vox)))
+  k_idx <- round(seq(1L, ncol(lib), length.out = n_vox))
+  bold <- stats::setNames(vector("list", 2L), c("run1", "run2"))
+  vc_list <- stats::setNames(vector("list", 2L), c("run1", "run2"))
+  L_glob <- matrix(rnorm(n_vox * 3L), n_vox, 3L) * 0.35
+  L_loc <- matrix(0.0, n_vox, 6L)
+  for (b in 1:6) L_loc[((b - 1L) * 12L + 1L):(b * 12L), b] <- 0.55
+
+  for (r in 1:2) {
+    ev_fb <- tev[seq(2, length(tev), by = 2)]
+    e_burst <- rep(0.0, n_time)
+    for (tt in ev_fb) {
+      idx <- which(abs(seq_len(n_time) - (tt + 4)) <= 3)
+      e_burst[idx] <- e_burst[idx] + exp(-0.5 * ((idx - (tt + 4)) / 1.5)^2)
+    }
+    fd_r <- abs(rnorm(n_time, 0, 0.25))
+    sp_idx <- if (r == 1L) c(40L, 41L, 110L, 111L) else c(70L, 71L, 140L, 141L)
+    fd_r[sp_idx] <- 2.8
+    vc_list[[r]] <- matrix(fd_r, ncol = 1L, dimnames = list(NULL, "fd"))
+
+    Z_glob <- matrix(rnorm(n_time * 3L), n_time, 3L) * sqrt(1.0 + 1.8 * e_burst + 0.6 * pmax(0, fd_r^2 - 0.1))
+    Z_loc <- matrix(rnorm(n_time * 6L), n_time, 6L) * sqrt(1.0 + 1.3 * e_burst)
+    E_inn <- Z_glob %*% t(L_glob) + Z_loc %*% t(L_loc) + matrix(rnorm(n_time * n_vox), n_time, n_vox) * 0.65
+    Y_r <- matrix(0.0, n_time, n_vox)
+    for (v in seq_len(n_vox)) {
+      phi <- if (v <= 4L) 0.78 else (0.12 + 0.55 * (v - 1L) / (n_vox - 1L))
+      e_ar <- as.numeric(stats::filter(E_inn[, v], filter = phi, method = "recursive"))
+      k_v <- lib[, k_idx[v]]
+      u_sig <- rep(0.0, n_time); u_sig[round(tev)] <- 1.5
+      s_conv <- stats::convolve(u_sig, rev(k_v), type = "open")[seq_len(n_time)]
+      Y_r[, v] <- s_conv + e_ar
+      if ((v <= 2L && r == 1L) || (v %in% 3:4 && r == 2L)) {
+        Y_r[sp_idx, v] <- Y_r[sp_idx, v] + 7.0 * rnorm(length(sp_idx))
+      }
+    }
+    colnames(Y_r) <- names(p_grp)
+    bold[[r]] <- Y_r
+  }
+
+  fh <- estimate_crossrun_hrf(bold, events, tr, lib, pooling = "voxel", noise_model = "ar1")
+  dc <- deconvolve_crossrun_hrf(bold, fh, lambda = seq(0.25, 1.8, length.out = n_vox), scaling = "noise_sd", penalty = "sobolev", rwls = "auto")
+
+  fit_cert <- suppressMessages(decon_epoch_regression(
+    dc, covariates = NULL, events = events, target_condition = "fb",
+    lags = -1:1, demix_ridge = "auto", restore_scale = TRUE,
+    aggregate_by_parcel = TRUE, parcel_groups = p_grp,
+    variance_confounds = vc_list, whiten_panel = TRUE, return_panel = TRUE
+  ))
+  fit_exact <- withr::with_options(
+    list(medusa.poet_rep_trigger_pairs = Inf),
+    suppressMessages(decon_epoch_regression(
+      dc, covariates = NULL, events = events, target_condition = "fb",
+      lags = -1:1, demix_ridge = "auto", restore_scale = TRUE,
+      aggregate_by_parcel = TRUE, parcel_groups = p_grp,
+      variance_confounds = vc_list, whiten_panel = TRUE, return_panel = TRUE
+    ))
+  )
+
+  diag_c <- fit_cert$shared_error_model$rep_diagnostics
+  diag_e <- fit_exact$shared_error_model$rep_diagnostics
+  expect_true(isTRUE(diag_c$dense_rep_mode))
+  expect_false(isTRUE(diag_e$dense_rep_mode))
+  expect_gte(diag_c$G_rep, 1L)
+  expect_gt(diag_c$n_fast_only, 0L)
+  expect_true(is.finite(diag_c$max_rel_design_err))
+
+  # Diagonal-driven scalars must be bit-for-bit identical
+  expect_equal(fit_cert$shared_error_model$gamma_obs, fit_exact$shared_error_model$gamma_obs, tolerance = 1e-12)
+  expect_equal(fit_cert$shared_error_model$w_res_global, fit_exact$shared_error_model$w_res_global, tolerance = 1e-12)
+  expect_equal(fit_cert$shared_error_model$sig0_sd, fit_exact$shared_error_model$sig0_sd, tolerance = 1e-12)
+
+  # Gating weights, dynamic covariance, stationary covariance, and final Stage E panel outputs
+  expect_lt(max(abs(fit_cert$shared_error_model$w_ltz_global - fit_exact$shared_error_model$w_ltz_global)), 0.02)
+  b_c <- as.numeric(fit_cert$shared_error_model$B_dyn_gated)
+  b_e <- as.numeric(fit_exact$shared_error_model$B_dyn_gated)
+  if (stats::sd(b_e) > 1e-10) {
+    expect_gt(stats::cor(b_c, b_e), 0.999)
+    expect_lt(sqrt(sum((b_c - b_e)^2)) / sqrt(sum(b_e^2)), 0.02)
+  }
+  g_c <- as.numeric(fit_cert$shared_error_model$Gamma_stat_gated)
+  g_e <- as.numeric(fit_exact$shared_error_model$Gamma_stat_gated)
+  expect_lt(sqrt(sum((g_c - g_e)^2)) / max(sqrt(sum(g_e^2)), 1e-12), 0.01)
+  expect_gt(stats::cor(fit_cert$panel$decon_demixed_whitened, fit_exact$panel$decon_demixed_whitened), 0.9999)
+  expect_gt(stats::cor(fit_cert$panel$se_whitened, fit_exact$panel$se_whitened), 0.9999)
+
+  # Strict cap + tight tolerance triggers bounded outlier promotion cleanly
+  fit_cap <- withr::with_options(
+    list(
+      medusa.poet_rep_max_groups = 4L,
+      medusa.poet_rep_design_tol = 0.005,
+      medusa.poet_rep_exact_local_max = 10L,
+      medusa.poet_rep_exact_outlier_max = 25L
+    ),
+    suppressMessages(decon_epoch_regression(
+      dc, covariates = NULL, events = events, target_condition = "fb",
+      lags = -1:1, demix_ridge = "auto", restore_scale = TRUE,
+      aggregate_by_parcel = TRUE, parcel_groups = p_grp,
+      variance_confounds = vc_list, whiten_panel = TRUE, return_panel = TRUE
+    ))
+  )
+  diag_cap <- fit_cap$shared_error_model$rep_diagnostics
+  expect_lte(diag_cap$G_rep, 4L)
+  expect_lte(diag_cap$n_exact_local, 10L)
+  expect_lte(diag_cap$n_exact_outlier, 25L)
+  expect_gt(stats::cor(fit_cap$panel$se_whitened, fit_exact$panel$se_whitened), 0.9995)
+})
