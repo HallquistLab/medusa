@@ -1981,18 +1981,25 @@ inline bool should_use_dense_pair_engine(
   tile_sz_out = 12;
   if (ctx.m == 0 || ctx.m > 2500 || n_unique_pairs == 0) return false;
 
-  arma::uword max_eff_rank = 0;
+  double sum_rank_squared = 0.0;
+  std::size_t n_needed = 0;
   bool any_wb = false;
   for (std::size_t s = 0; s < cf_vec.size(); ++s) {
     if (!needed[s]) continue;
     const arma::uword rk = cf_vec[s].r_q + (cf_vec[s].has_woodbury ? cf_vec[s].k_w : 0);
-    if (rk > max_eff_rank) max_eff_rank = rk;
+    sum_rank_squared += static_cast<double>(rk) * rk;
+    ++n_needed;
     if (cf_vec[s].has_woodbury && cf_vec[s].k_w > 0) any_wb = true;
   }
 
-  // Dense operators win decisively once factor rank is moderate/high (typical fMRI: r_q ~ 150-450).
-  const bool rank_worthy = (max_eff_rank >= 48) || (n_unique_pairs >= 4 && max_eff_rank >= 24);
-  if (!rank_worthy) return false;
+  // Factored contractions grow with rank squared. Dense operators grow with m squared,
+  // but can reuse a column pass across dynamic covariates and stationary lags.
+  const double lag_columns = ctx.include_mlag ? ctx.L_max : 1;
+  const double reuse = std::min(4.0, 1.0 + (lag_columns - 1.0 +
+    ctx.act_j_inn.size() + ctx.act_j_obs.size()) / 4.0);
+  const double min_rank = n_unique_pairs < 4 ? 48.0 : 24.0;
+  if (!n_needed || sum_rank_squared / n_needed <
+      std::max(min_rank * min_rank, 6.0 * ctx.m / reuse)) return false;
 
   // Bound cached DenseStratumOps memory across (A_tile + B_tile) to <= ~384 MB.
   const std::size_t n_mats = 1 + (!ctx.act_j_obs.empty() ? 1 : 0) + ((any_wb && !ctx.act_j_inn.empty()) ? 1 : 0);
@@ -2001,7 +2008,7 @@ inline bool should_use_dense_pair_engine(
   const std::size_t budget_bytes = 384ULL * 1024ULL * 1024ULL;
   const std::size_t denom = std::max<std::size_t>(1, 2 * bytes_per_stratum);
   std::size_t tsz = budget_bytes / denom;
-  if (tsz < 4) tsz = 4;
+  if (tsz == 0) return false;
   if (tsz > 24) tsz = 24;
   tile_sz_out = static_cast<arma::uword>(tsz);
   return true;
