@@ -87,7 +87,9 @@ per-trial operator precision weights and within-run error covariance.</p>
 <span>  bold <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  other_event_model <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"auto"</span>, <span class="st">"trial"</span>, <span class="st">"condition"</span><span class="op">)</span>,</span>
 <span>  estimation <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"auto"</span>, <span class="st">"deconvolved"</span>, <span class="st">"forward"</span><span class="op">)</span>,</span>
-<span>  keep_sem_operators <span class="op">=</span> <span class="cn">TRUE</span></span>
+<span>  keep_sem_operators <span class="op">=</span> <span class="cn">TRUE</span>,</span>
+<span>  map_dir <span class="op">=</span> <span class="cn">NULL</span>,</span>
+<span>  block_size <span class="op">=</span> <span class="fl">1024L</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
 
@@ -391,12 +393,12 @@ nuisance column per non-target condition).</p></dd>
 <code>"auto"</code> (default; automatically selects direct <code>"forward"</code>
 multiphase BOLD-space estimation when <code>source_model = "duration"</code> at a
 single onset-locked lag <code>lags = 0</code> with observed BOLD series available,
-and uses <code>"deconvolved"</code> for multi-lag trajectories, off-onset lags, or
-impulse/window readouts), <code>"deconvolved"</code> (continuous Stage-2
-deconvolved activity readout with resolution de-mixing), or <code>"forward"</code>
-(alias <code>"bold"</code>; direct prewhitened BOLD-space multiphase forward
-operator and Woodbury random-effect GLS using Step-1 regional HRFs,
-scrubbing, and parcel precision weights).</p></dd>
+and uses <code>"deconvolved"</code> for multi-lag trajectories, off-onset lags,
+impulse/window readouts, or <code>map_dir</code>), <code>"deconvolved"</code>
+(continuous Stage-2 deconvolved activity readout with resolution de-mixing),
+or <code>"forward"</code> (alias <code>"bold"</code>; direct prewhitened BOLD-space
+multiphase forward operator and Woodbury random-effect GLS using Step-1
+regional HRFs, scrubbing, and parcel precision weights).</p></dd>
 
 
 <dt id="arg-keep-sem-operators">keep_sem_operators<a class="anchor" aria-label="anchor" href="#arg-keep-sem-operators"></a></dt>
@@ -408,10 +410,31 @@ downstream calls to <code><a href="decon_connectivity_repair.html">decon_connect
 only persist tabular <code>panel</code>/<code>coefficients</code> outputs to release
 operator matrices immediately after Stage-3 factor embedding.</p></dd>
 
+
+<dt id="arg-map-dir">map_dir<a class="anchor" aria-label="anchor" href="#arg-map-dir"></a></dt>
+<dd><p>Optional new output directory for voxelwise coefficient-only
+regression. Requires numeric predictors and NIfTI geometry. Writes one 3D
+beta, standard error and coverage (number of usable target trials for a
+finite estimate, zero elsewhere) image per term and lag, plus manifest.csv.
+Uses the same weighting as the tabular coefficient path. Returns a list
+with map_dir and maps (manifest with filenames relative to map_dir).
+Trial readouts use temporary disk space of approximately 24 bytes per
+voxel/trial/lag. Graph EB and scale moderation use the full voxel graph
+once per lag. Residual blocks include every graph neighbor and use an
+additional 8 bytes per voxel/trial on disk for the active lag. Demixing
+tuning uses all voxels in each operator stratum. Panel, epoch, parcel and
+connectivity outputs are incompatible with map mode.</p></dd>
+
+
+<dt id="arg-block-size">block_size<a class="anchor" aria-label="anchor" href="#arg-block-size"></a></dt>
+<dd><p>Maximum number of contiguous voxel columns per regression
+read block in map mode (default 1024).</p></dd>
+
 </dl></div>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
-    <p>A list with <code>coefficients</code> (per voxel/parcel, lag, and predictor
+    <p>With <code>map_dir</code>, a list containing the output directory and map manifest.
+  Otherwise a list with <code>coefficients</code> (per voxel/parcel, lag, and predictor
   term), <code>summary</code> (averaged across usable units per lag and term),
   optional <code>epochs</code>, optional <code>panel</code>, <code>lag_resolution</code>,
   <code>lag_error_cor</code>, <code>unit_error_cor</code>, <code>shared_error_model</code>

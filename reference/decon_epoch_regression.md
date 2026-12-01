@@ -42,7 +42,9 @@ decon_epoch_regression(
   bold = NULL,
   other_event_model = c("auto", "trial", "condition"),
   estimation = c("auto", "deconvolved", "forward"),
-  keep_sem_operators = TRUE
+  keep_sem_operators = TRUE,
+  map_dir = NULL,
+  block_size = 1024L
 )
 ```
 
@@ -352,9 +354,9 @@ decon_epoch_regression(
   (default; automatically selects direct `"forward"` multiphase
   BOLD-space estimation when `source_model = "duration"` at a single
   onset-locked lag `lags = 0` with observed BOLD series available, and
-  uses `"deconvolved"` for multi-lag trajectories, off-onset lags, or
-  impulse/window readouts), `"deconvolved"` (continuous Stage-2
-  deconvolved activity readout with resolution de-mixing), or
+  uses `"deconvolved"` for multi-lag trajectories, off-onset lags,
+  impulse/window readouts, or `map_dir`), `"deconvolved"` (continuous
+  Stage-2 deconvolved activity readout with resolution de-mixing), or
   `"forward"` (alias `"bold"`; direct prewhitened BOLD-space multiphase
   forward operator and Woodbury random-effect GLS using Step-1 regional
   HRFs, scrubbing, and parcel precision weights).
@@ -371,12 +373,34 @@ decon_epoch_regression(
   `panel`/`coefficients` outputs to release operator matrices
   immediately after Stage-3 factor embedding.
 
+- map_dir:
+
+  Optional new output directory for voxelwise coefficient-only
+  regression. Requires numeric predictors and NIfTI geometry. Writes one
+  3D beta, standard error and coverage (number of usable target trials
+  for a finite estimate, zero elsewhere) image per term and lag, plus
+  manifest.csv. Uses the same weighting as the tabular coefficient path.
+  Returns a list with map_dir and maps (manifest with filenames relative
+  to map_dir). Trial readouts use temporary disk space of approximately
+  24 bytes per voxel/trial/lag. Graph EB and scale moderation use the
+  full voxel graph once per lag. Residual blocks include every graph
+  neighbor and use an additional 8 bytes per voxel/trial on disk for the
+  active lag. Demixing tuning uses all voxels in each operator stratum.
+  Panel, epoch, parcel and connectivity outputs are incompatible with
+  map mode.
+
+- block_size:
+
+  Maximum number of contiguous voxel columns per regression read block
+  in map mode (default 1024).
+
 ## Value
 
-A list with `coefficients` (per voxel/parcel, lag, and predictor term),
-`summary` (averaged across usable units per lag and term), optional
-`epochs`, optional `panel`, `lag_resolution`, `lag_error_cor`,
-`unit_error_cor`, `shared_error_model` (when
+With `map_dir`, a list containing the output directory and map manifest.
+Otherwise a list with `coefficients` (per voxel/parcel, lag, and
+predictor term), `summary` (averaged across usable units per lag and
+term), optional `epochs`, optional `panel`, `lag_resolution`,
+`lag_error_cor`, `unit_error_cor`, `shared_error_model` (when
 `shared_error_method = "poet_covreg"`), optional `parcel_weights`, and
 `settings`.
 

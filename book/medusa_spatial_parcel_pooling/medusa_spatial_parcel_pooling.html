@@ -446,7 +446,7 @@ window.Quarto = {
 </tr>
 <tr class="even">
 <td><strong>Volumetric NIfTI export</strong></td>
-<td><code>write_nifti_ts(stat_vec, file, reference = decon)</code> (uses carried <code>voxel_map</code> + <code>geometry</code> directly)</td>
+<td><code>decon_epoch_regression(..., map_dir = ...)</code> (out-of-core whole-brain streaming) or <code>write_nifti_ts(stat_vec, file, reference = decon)</code></td>
 <td><code>backproject_medusa(coef_df, brain_mask = decon, ...)</code> (maps integer <code>atlas_value</code> parcels directly onto 3D/4D NIfTIs)</td>
 </tr>
 </tbody>
@@ -533,21 +533,25 @@ window.Quarto = {
 <span id="cb2-45"><a href="#cb2-45" aria-hidden="true" tabindex="-1"></a>t_vec    <span class="ot">&lt;-</span> stats<span class="sc">::</span><span class="fu">setNames</span>(lag0_vox<span class="sc">$</span>t_gls, lag0_vox<span class="sc">$</span>voxel)</span>
 <span id="cb2-46"><a href="#cb2-46" aria-hidden="true" tabindex="-1"></a><span class="fu">write_nifti_ts</span>(t_vec, <span class="st">"sub-01_feedback_rpe_t_lag0.nii.gz"</span>, <span class="at">reference =</span> decon, <span class="at">fill =</span> <span class="cn">NA_real_</span>)</span>
 <span id="cb2-47"><a href="#cb2-47" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb2-48"><a href="#cb2-48" aria-hidden="true" tabindex="-1"></a><span class="co"># Render axial brain map with Schaefer parcel outlines in ggbrain</span></span>
-<span id="cb2-49"><a href="#cb2-49" aria-hidden="true" tabindex="-1"></a>t1_nii    <span class="ot">&lt;-</span> <span class="fu">system.file</span>(<span class="st">"extdata"</span>, <span class="st">"mni_template_2009c_2mm.nii.gz"</span>, <span class="at">package =</span> <span class="st">"ggbrain"</span>)</span>
-<span id="cb2-50"><a href="#cb2-50" aria-hidden="true" tabindex="-1"></a>atlas_nii <span class="ot">&lt;-</span> <span class="fu">system.file</span>(<span class="st">"extdata"</span>, <span class="st">"Schaefer_200_7networks_2009c_2mm.nii.gz"</span>, <span class="at">package =</span> <span class="st">"ggbrain"</span>)</span>
+<span id="cb2-48"><a href="#cb2-48" aria-hidden="true" tabindex="-1"></a><span class="co"># Tip (whole-brain 2 mm scale): pass map_dir = "maps/sub-01_feedback", block_size = 1024L</span></span>
+<span id="cb2-49"><a href="#cb2-49" aria-hidden="true" tabindex="-1"></a><span class="co"># directly to decon_epoch_regression() to stream per-lag beta, se, and coverage NIfTIs</span></span>
+<span id="cb2-50"><a href="#cb2-50" aria-hidden="true" tabindex="-1"></a><span class="co"># + manifest.csv out-of-core without holding dense trial-by-voxel epoch arrays in RAM.</span></span>
 <span id="cb2-51"><a href="#cb2-51" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb2-52"><a href="#cb2-52" aria-hidden="true" tabindex="-1"></a>gg_vox <span class="ot">&lt;-</span> <span class="fu">ggbrain</span>(<span class="at">bg_color =</span> <span class="st">"white"</span>) <span class="sc">+</span></span>
-<span id="cb2-53"><a href="#cb2-53" aria-hidden="true" tabindex="-1"></a>  <span class="fu">images</span>(<span class="fu">c</span>(<span class="at">underlay =</span> t1_nii, <span class="at">atlas =</span> atlas_nii, <span class="at">tmap =</span> <span class="st">"sub-01_feedback_rpe_t_lag0.nii.gz"</span>)) <span class="sc">+</span></span>
-<span id="cb2-54"><a href="#cb2-54" aria-hidden="true" tabindex="-1"></a>  <span class="fu">slices</span>(<span class="fu">c</span>(<span class="st">"z = 6"</span>, <span class="st">"z = 8"</span>, <span class="st">"z = 10"</span>)) <span class="sc">+</span></span>
-<span id="cb2-55"><a href="#cb2-55" aria-hidden="true" tabindex="-1"></a>  <span class="fu">geom_brain</span>(<span class="st">"underlay[underlay &gt; 8]"</span>,</span>
-<span id="cb2-56"><a href="#cb2-56" aria-hidden="true" tabindex="-1"></a>             <span class="at">fill_scale =</span> ggplot2<span class="sc">::</span><span class="fu">scale_fill_gradient</span>(<span class="at">low =</span> <span class="st">"#30363D"</span>, <span class="at">high =</span> <span class="st">"#E6ECF0"</span>),</span>
-<span id="cb2-57"><a href="#cb2-57" aria-hidden="true" tabindex="-1"></a>             <span class="at">show_legend =</span> <span class="cn">FALSE</span>) <span class="sc">+</span></span>
-<span id="cb2-58"><a href="#cb2-58" aria-hidden="true" tabindex="-1"></a>  <span class="fu">geom_brain</span>(<span class="st">"tmap[abs(tmap) &gt; 2.0]"</span>,</span>
-<span id="cb2-59"><a href="#cb2-59" aria-hidden="true" tabindex="-1"></a>             <span class="at">fill_scale =</span> <span class="fu">scale_fill_bisided</span>(<span class="at">name =</span> <span class="st">"GLS t"</span>, <span class="at">symmetric =</span> <span class="cn">TRUE</span>)) <span class="sc">+</span></span>
-<span id="cb2-60"><a href="#cb2-60" aria-hidden="true" tabindex="-1"></a>  <span class="fu">geom_outline</span>(<span class="st">"atlas[atlas &gt; 0]"</span>, <span class="at">mapping =</span> ggplot2<span class="sc">::</span><span class="fu">aes</span>(<span class="at">group =</span> value),</span>
-<span id="cb2-61"><a href="#cb2-61" aria-hidden="true" tabindex="-1"></a>               <span class="at">outline =</span> <span class="st">"#1F2933"</span>, <span class="at">size =</span> <span class="dv">1</span>, <span class="at">alpha =</span> <span class="fl">0.35</span>, <span class="at">show_legend =</span> <span class="cn">FALSE</span>)</span>
-<span id="cb2-62"><a href="#cb2-62" aria-hidden="true" tabindex="-1"></a><span class="fu">plot</span>(gg_vox)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<span id="cb2-52"><a href="#cb2-52" aria-hidden="true" tabindex="-1"></a><span class="co"># Render axial brain map with Schaefer parcel outlines in ggbrain</span></span>
+<span id="cb2-53"><a href="#cb2-53" aria-hidden="true" tabindex="-1"></a>t1_nii    <span class="ot">&lt;-</span> <span class="fu">system.file</span>(<span class="st">"extdata"</span>, <span class="st">"mni_template_2009c_2mm.nii.gz"</span>, <span class="at">package =</span> <span class="st">"ggbrain"</span>)</span>
+<span id="cb2-54"><a href="#cb2-54" aria-hidden="true" tabindex="-1"></a>atlas_nii <span class="ot">&lt;-</span> <span class="fu">system.file</span>(<span class="st">"extdata"</span>, <span class="st">"Schaefer_200_7networks_2009c_2mm.nii.gz"</span>, <span class="at">package =</span> <span class="st">"ggbrain"</span>)</span>
+<span id="cb2-55"><a href="#cb2-55" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb2-56"><a href="#cb2-56" aria-hidden="true" tabindex="-1"></a>gg_vox <span class="ot">&lt;-</span> <span class="fu">ggbrain</span>(<span class="at">bg_color =</span> <span class="st">"white"</span>) <span class="sc">+</span></span>
+<span id="cb2-57"><a href="#cb2-57" aria-hidden="true" tabindex="-1"></a>  <span class="fu">images</span>(<span class="fu">c</span>(<span class="at">underlay =</span> t1_nii, <span class="at">atlas =</span> atlas_nii, <span class="at">tmap =</span> <span class="st">"sub-01_feedback_rpe_t_lag0.nii.gz"</span>)) <span class="sc">+</span></span>
+<span id="cb2-58"><a href="#cb2-58" aria-hidden="true" tabindex="-1"></a>  <span class="fu">slices</span>(<span class="fu">c</span>(<span class="st">"z = 6"</span>, <span class="st">"z = 8"</span>, <span class="st">"z = 10"</span>)) <span class="sc">+</span></span>
+<span id="cb2-59"><a href="#cb2-59" aria-hidden="true" tabindex="-1"></a>  <span class="fu">geom_brain</span>(<span class="st">"underlay[underlay &gt; 8]"</span>,</span>
+<span id="cb2-60"><a href="#cb2-60" aria-hidden="true" tabindex="-1"></a>             <span class="at">fill_scale =</span> ggplot2<span class="sc">::</span><span class="fu">scale_fill_gradient</span>(<span class="at">low =</span> <span class="st">"#30363D"</span>, <span class="at">high =</span> <span class="st">"#E6ECF0"</span>),</span>
+<span id="cb2-61"><a href="#cb2-61" aria-hidden="true" tabindex="-1"></a>             <span class="at">show_legend =</span> <span class="cn">FALSE</span>) <span class="sc">+</span></span>
+<span id="cb2-62"><a href="#cb2-62" aria-hidden="true" tabindex="-1"></a>  <span class="fu">geom_brain</span>(<span class="st">"tmap[abs(tmap) &gt; 2.0]"</span>,</span>
+<span id="cb2-63"><a href="#cb2-63" aria-hidden="true" tabindex="-1"></a>             <span class="at">fill_scale =</span> <span class="fu">scale_fill_bisided</span>(<span class="at">name =</span> <span class="st">"GLS t"</span>, <span class="at">symmetric =</span> <span class="cn">TRUE</span>)) <span class="sc">+</span></span>
+<span id="cb2-64"><a href="#cb2-64" aria-hidden="true" tabindex="-1"></a>  <span class="fu">geom_outline</span>(<span class="st">"atlas[atlas &gt; 0]"</span>, <span class="at">mapping =</span> ggplot2<span class="sc">::</span><span class="fu">aes</span>(<span class="at">group =</span> value),</span>
+<span id="cb2-65"><a href="#cb2-65" aria-hidden="true" tabindex="-1"></a>               <span class="at">outline =</span> <span class="st">"#1F2933"</span>, <span class="at">size =</span> <span class="dv">1</span>, <span class="at">alpha =</span> <span class="fl">0.35</span>, <span class="at">show_legend =</span> <span class="cn">FALSE</span>)</span>
+<span id="cb2-66"><a href="#cb2-66" aria-hidden="true" tabindex="-1"></a><span class="fu">plot</span>(gg_vox)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
 </div>
 </section>
 <section id="pathway-b-parcel-wise-multi-stratum-panel-cohort-mixed_by-ggbrain-map" class="level3">

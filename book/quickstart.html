@@ -637,35 +637,29 @@ Figure&nbsp;1.2: Live signal walkthrough across Steps 0–5 (<code>assets/quicks
 </section>
 <section id="branch-b-voxelwise-graph-eb-maps-focal-roi-panels" class="level3">
 <h3 class="anchored" data-anchor-id="branch-b-voxelwise-graph-eb-maps-focal-roi-panels">Branch B: Voxelwise Graph-EB Maps &amp; Focal ROI Panels</h3>
-<p>At whole-brain 2 mm resolution (<code>~150,000</code> voxels <span class="math inline">\(\times\)</span> trials <span class="math inline">\(\times\)</span> lags), materializing a full trial-by-voxel <code>panel</code> for every subject would require tens of gigabytes. Instead, match <code>return_panel</code> to your spatial scope:</p>
+<p>For a subject-level effect map, pass the predictors during epoch regression and give each participant and target condition a new output directory. MEDuSA writes beta, SE and coverage NIfTIs for every term and lag. Coverage counts usable target trials and is zero wherever the estimate is unavailable. The manifest records the term, lag, weighting and filenames.</p>
 <div class="cell">
-<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb6"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb6-1"><a href="#cb6-1" aria-hidden="true" tabindex="-1"></a><span class="co"># 1. Whole-brain voxelwise 1st-level GLS maps (memory-light: return_panel = FALSE)</span></span>
-<span id="cb6-2"><a href="#cb6-2" aria-hidden="true" tabindex="-1"></a>ep_vox <span class="ot">&lt;-</span> <span class="fu">decon_epoch_regression</span>(</span>
-<span id="cb6-3"><a href="#cb6-3" aria-hidden="true" tabindex="-1"></a>  <span class="at">deconvolution       =</span> decon,</span>
-<span id="cb6-4"><a href="#cb6-4" aria-hidden="true" tabindex="-1"></a>  <span class="at">covariates          =</span> subj_covariates,     <span class="co"># list(run1 = data.frame(rpe = ...), ...)</span></span>
-<span id="cb6-5"><a href="#cb6-5" aria-hidden="true" tabindex="-1"></a>  <span class="at">events              =</span> sub_obj<span class="sc">$</span>events,</span>
-<span id="cb6-6"><a href="#cb6-6" aria-hidden="true" tabindex="-1"></a>  <span class="at">target_condition    =</span> <span class="st">"feedback"</span>,</span>
-<span id="cb6-7"><a href="#cb6-7" aria-hidden="true" tabindex="-1"></a>  <span class="at">lags                =</span> <span class="fu">seq</span>(<span class="sc">-</span><span class="dv">1</span>, <span class="dv">4</span>, <span class="at">by =</span> <span class="dv">1</span>),</span>
-<span id="cb6-8"><a href="#cb6-8" aria-hidden="true" tabindex="-1"></a>  <span class="at">source_model        =</span> <span class="st">"impulse"</span>,</span>
-<span id="cb6-9"><a href="#cb6-9" aria-hidden="true" tabindex="-1"></a>  <span class="at">other_event_model   =</span> <span class="st">"auto"</span>,</span>
-<span id="cb6-10"><a href="#cb6-10" aria-hidden="true" tabindex="-1"></a>  <span class="at">demix_ridge         =</span> <span class="st">"auto"</span>,</span>
-<span id="cb6-11"><a href="#cb6-11" aria-hidden="true" tabindex="-1"></a>  <span class="at">restore_scale       =</span> <span class="cn">TRUE</span>,</span>
-<span id="cb6-12"><a href="#cb6-12" aria-hidden="true" tabindex="-1"></a>  <span class="at">tau2_shrinkage      =</span> <span class="st">"graph_eb"</span>,          <span class="co"># bilateral cortical-sheet EB variance + hotspot guard</span></span>
-<span id="cb6-13"><a href="#cb6-13" aria-hidden="true" tabindex="-1"></a>  <span class="at">aggregate_by_parcel =</span> <span class="cn">FALSE</span>,</span>
-<span id="cb6-14"><a href="#cb6-14" aria-hidden="true" tabindex="-1"></a>  <span class="at">return_panel        =</span> <span class="cn">FALSE</span>                <span class="co"># returns compact per-voxel (beta_gls, se_gls, t_gls)</span></span>
-<span id="cb6-15"><a href="#cb6-15" aria-hidden="true" tabindex="-1"></a>)</span>
-<span id="cb6-16"><a href="#cb6-16" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-17"><a href="#cb6-17" aria-hidden="true" tabindex="-1"></a><span class="co"># Stream 3D lag-0 t-statistic or beta NIfTIs directly using decon's carried geometry:</span></span>
-<span id="cb6-18"><a href="#cb6-18" aria-hidden="true" tabindex="-1"></a>lag0 <span class="ot">&lt;-</span> <span class="fu">subset</span>(ep_vox<span class="sc">$</span>coefficients, lag <span class="sc">==</span> <span class="dv">0</span> <span class="sc">&amp;</span> term <span class="sc">==</span> <span class="st">"rpe"</span>)</span>
-<span id="cb6-19"><a href="#cb6-19" aria-hidden="true" tabindex="-1"></a><span class="fu">write_nifti_ts</span>(</span>
-<span id="cb6-20"><a href="#cb6-20" aria-hidden="true" tabindex="-1"></a>  stats<span class="sc">::</span><span class="fu">setNames</span>(lag0<span class="sc">$</span>t_gls, lag0<span class="sc">$</span>voxel),</span>
-<span id="cb6-21"><a href="#cb6-21" aria-hidden="true" tabindex="-1"></a>  <span class="st">"maps/sub-01_feedback_rpe_lag0_t.nii.gz"</span>,</span>
-<span id="cb6-22"><a href="#cb6-22" aria-hidden="true" tabindex="-1"></a>  <span class="at">reference =</span> decon</span>
-<span id="cb6-23"><a href="#cb6-23" aria-hidden="true" tabindex="-1"></a>)</span>
-<span id="cb6-24"><a href="#cb6-24" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb6-25"><a href="#cb6-25" aria-hidden="true" tabindex="-1"></a><span class="co"># 2. Focal single-voxel trial panels (for random-slopes mixed_by() inside targeted ROIs)</span></span>
-<span id="cb6-26"><a href="#cb6-26" aria-hidden="true" tabindex="-1"></a><span class="co"># Restrict Step 0/3 to target atlas parcels (a few thousand voxels) and set:</span></span>
-<span id="cb6-27"><a href="#cb6-27" aria-hidden="true" tabindex="-1"></a><span class="co">#   tau2_shrinkage = "graph_eb", whiten_panel = TRUE, return_panel = TRUE</span></span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb6"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb6-1"><a href="#cb6-1" aria-hidden="true" tabindex="-1"></a>ep_vox <span class="ot">&lt;-</span> <span class="fu">decon_epoch_regression</span>(</span>
+<span id="cb6-2"><a href="#cb6-2" aria-hidden="true" tabindex="-1"></a>  <span class="at">deconvolution     =</span> decon,</span>
+<span id="cb6-3"><a href="#cb6-3" aria-hidden="true" tabindex="-1"></a>  <span class="at">covariates        =</span> subj_covariates,     <span class="co"># list(run1 = data.frame(rpe = ...), ...)</span></span>
+<span id="cb6-4"><a href="#cb6-4" aria-hidden="true" tabindex="-1"></a>  <span class="at">events            =</span> sub_obj<span class="sc">$</span>events,</span>
+<span id="cb6-5"><a href="#cb6-5" aria-hidden="true" tabindex="-1"></a>  <span class="at">target_condition  =</span> <span class="st">"feedback"</span>,</span>
+<span id="cb6-6"><a href="#cb6-6" aria-hidden="true" tabindex="-1"></a>  <span class="at">lags              =</span> <span class="fu">seq</span>(<span class="sc">-</span><span class="dv">1</span>, <span class="dv">4</span>, <span class="at">by =</span> <span class="dv">1</span>),</span>
+<span id="cb6-7"><a href="#cb6-7" aria-hidden="true" tabindex="-1"></a>  <span class="at">other_event_model =</span> <span class="st">"auto"</span>,</span>
+<span id="cb6-8"><a href="#cb6-8" aria-hidden="true" tabindex="-1"></a>  <span class="at">demix_ridge       =</span> <span class="st">"auto"</span>,</span>
+<span id="cb6-9"><a href="#cb6-9" aria-hidden="true" tabindex="-1"></a>  <span class="at">restore_scale     =</span> <span class="cn">TRUE</span>,</span>
+<span id="cb6-10"><a href="#cb6-10" aria-hidden="true" tabindex="-1"></a>  <span class="at">tau2_shrinkage    =</span> <span class="st">"graph_eb"</span>,</span>
+<span id="cb6-11"><a href="#cb6-11" aria-hidden="true" tabindex="-1"></a>  <span class="at">weighting         =</span> <span class="st">"gls"</span>,</span>
+<span id="cb6-12"><a href="#cb6-12" aria-hidden="true" tabindex="-1"></a>  <span class="at">map_dir           =</span> <span class="st">"maps/sub-01_feedback"</span>,</span>
+<span id="cb6-13"><a href="#cb6-13" aria-hidden="true" tabindex="-1"></a>  <span class="at">block_size        =</span> <span class="dv">1024</span>L</span>
+<span id="cb6-14"><a href="#cb6-14" aria-hidden="true" tabindex="-1"></a>)</span>
+<span id="cb6-15"><a href="#cb6-15" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-16"><a href="#cb6-16" aria-hidden="true" tabindex="-1"></a>lag0 <span class="ot">&lt;-</span> <span class="fu">subset</span>(ep_vox<span class="sc">$</span>maps, lag <span class="sc">==</span> <span class="dv">0</span> <span class="sc">&amp;</span> term <span class="sc">==</span> <span class="st">"rpe"</span>)</span>
+<span id="cb6-17"><a href="#cb6-17" aria-hidden="true" tabindex="-1"></a><span class="fu">file.path</span>(ep_vox<span class="sc">$</span>map_dir, lag0<span class="sc">$</span>beta)</span>
+<span id="cb6-18"><a href="#cb6-18" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-19"><a href="#cb6-19" aria-hidden="true" tabindex="-1"></a><span class="co"># Focal single-voxel trial panels (for random-slopes mixed_by() inside targeted ROIs)</span></span>
+<span id="cb6-20"><a href="#cb6-20" aria-hidden="true" tabindex="-1"></a><span class="co"># Restrict Step 0/3 to target atlas parcels (a few thousand voxels) and set:</span></span>
+<span id="cb6-21"><a href="#cb6-21" aria-hidden="true" tabindex="-1"></a><span class="co">#   tau2_shrinkage = "graph_eb", whiten_panel = TRUE, return_panel = TRUE</span></span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
 </div>
 <hr>
 </section>
@@ -771,7 +765,7 @@ Figure&nbsp;1.2: Live signal walkthrough across Steps 0–5 (<code>assets/quicks
 <td><strong>Step 1</strong></td>
 <td><code>amplitude_model</code>, <code>selection_mode</code>, <code>noise_pcs</code></td>
 <td><code>"auto"</code>, <code>"soft_average"</code>, <code>"auto"</code></td>
-<td>Identifies HRFs in zero-mean modulated regions and screens global physio PCs.</td>
+<td>Rescues HRFs in both zero-mean and mixed multiphase modulated regions; screens global physio PCs.</td>
 </tr>
 <tr class="odd">
 <td><strong>Step 2</strong> (<a href="./medusa_step2_deconvolution/medusa_step2_deconvolution.html">Step 2 Guide</a>)</td>
@@ -781,9 +775,9 @@ Figure&nbsp;1.2: Live signal walkthrough across Steps 0–5 (<code>assets/quicks
 </tr>
 <tr class="even">
 <td><strong>Steps 3–4</strong> (<a href="./medusa_step3_epochs/medusa_step3_epochs.html">Step 3</a>, <a href="./medusa_step4_parcel_panels/medusa_step4_parcel_panels.html">Step 4</a>)</td>
-<td><code>restore_scale</code>, <code>other_event_model</code>, <code>demix_ridge</code></td>
-<td><code>TRUE</code>, <code>"auto"</code>, <code>"auto"</code></td>
-<td>Physical BOLD units across runs/subjects + <code>(T, O)</code> de-mixing + SURE ridge.</td>
+<td><code>estimation</code>, <code>restore_scale</code>, <code>other_event_model</code>, <code>demix_ridge</code></td>
+<td><code>"auto"</code>, <code>TRUE</code>, <code>"auto"</code>, <code>"auto"</code></td>
+<td>Auto-selects direct <code>"forward"</code> BOLD solver for <code>lags = 0</code> sustained boxcars and <code>"deconvolved"</code> across lag grids; physical BOLD units + <code>(T, O)</code> de-mixing.</td>
 </tr>
 <tr class="odd">
 <td><strong>Steps 3–4</strong></td>
