@@ -127,8 +127,8 @@ default 0.01. This is a configurable heuristic, not a significance threshold.}
 (SVD fractional-ridge trial deviations with matched effective degrees of freedom
 \code{fracridge} across candidates, robust to rapid ITIs and zero-mean modulation),
 or \code{"auto"} (scores with \code{"condition"} first and automatically rescues
-unmodeled zero-mean trial-modulated parcels/voxels via \code{"trial_ridge"} when
-calibrated training-run task evidence supports it).}
+both zero-mean and mixed mean-plus-modulated trial-varying parcels/voxels via
+\code{"trial_ridge"} when calibrated training-run task evidence supports it).}
 
 \item{noise_model}{Default ar1 uses pooled, grid-REML covariance estimates;
 ols disables whitening. Pooling uses supplied spatial_groups or the run.}
@@ -210,9 +210,11 @@ period in seconds for run-level scanner drift removal. Defaults to
 OLS/legacy mode).}
 
 \item{hrf_modulators}{Optional trial-level parametric modulator(s) included in
-Step-1 HRF scoring: either a character vector of column names in \code{events}
-(e.g., \code{"rpe"}), or a per-run list of numeric vectors/matrices/data.frames
-aligned with \code{events}. Default \code{NULL}.}
+Step-1 HRF scoring: \code{"auto"} to automatically include numeric within-condition
+modulator columns present in \code{events}, a one-sided formula (e.g.,
+\code{~ load_c + rpe}), a character vector of column names in \code{events},
+or a per-run list of numeric vectors/matrices/data.frames aligned with
+\code{events}. Default \code{NULL}.}
 
 \item{fracridge}{Target fractional effective degrees of freedom (in \code{[0.05, 0.85]})
 for within-condition trial deviations when \code{amplitude_model} is

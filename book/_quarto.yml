@@ -46,6 +46,7 @@ book:
         - medusa_connectivity_inference/medusa_connectivity_inference.qmd
         - evidence.qmd
   appendices:
+    - multiphase_forward_appendix.qmd
     - reporting.qmd
     - reference.qmd
 
