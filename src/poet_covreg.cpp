@@ -265,22 +265,35 @@ inline std::vector<std::vector<LagSpan>> build_lag_spans(
     if (n_p == 0) continue;
     const arma::uword* p0 = pd.colptr(0);
     const arma::uword* p1 = pd.colptr(1);
-    std::vector<LagSpan>& sp = out[d];
-    bool active = false;
-    LagSpan cur{0, 0, 0};
+    std::vector<std::pair<arma::uword, arma::uword>> pts;
+    pts.reserve(n_p);
     for (arma::uword r = 0; r < n_p; ++r) {
       const arma::uword i0 = p0[r];
       const arma::uword i1 = p1[r];
-      if (i0 >= m || i1 >= m || (skip_diag && i0 == i1)) continue;
-      if (active && i0 == cur.s0 + cur.len && i1 == cur.s1 + cur.len) {
-        ++cur.len;
-      } else {
-        if (active) sp.push_back(cur);
-        cur = LagSpan{i0, i1, 1};
-        active = true;
+      if (i0 < m && i1 < m && (!skip_diag || i0 != i1)) {
+        pts.emplace_back(i0, i1);
       }
     }
-    if (active) sp.push_back(cur);
+    if (pts.empty()) continue;
+    std::sort(pts.begin(), pts.end(), [](const std::pair<arma::uword, arma::uword>& a,
+                                         const std::pair<arma::uword, arma::uword>& b) {
+      const long long da = static_cast<long long>(a.first) - static_cast<long long>(a.second);
+      const long long db = static_cast<long long>(b.first) - static_cast<long long>(b.second);
+      if (da != db) return da < db;
+      if (a.first != b.first) return a.first < b.first;
+      return a.second < b.second;
+    });
+    std::vector<LagSpan>& sp = out[d];
+    LagSpan cur{pts[0].first, pts[0].second, 1};
+    for (std::size_t r = 1; r < pts.size(); ++r) {
+      if (pts[r].first == cur.s0 + cur.len && pts[r].second == cur.s1 + cur.len) {
+        ++cur.len;
+      } else {
+        sp.push_back(cur);
+        cur = LagSpan{pts[r].first, pts[r].second, 1};
+      }
+    }
+    sp.push_back(cur);
   }
   return out;
 }
@@ -894,11 +907,19 @@ struct RunPairDesignCtx {
   std::vector<std::vector<LagSpan>> spans_obs;
   std::vector<std::vector<LagSpan>> spans_nodiag;
   std::vector<bool> pd_has_diag;
+  std::vector<bool> is_std_lag;
+  std::vector<double> wt_hi;
 
   arma::mat f_dyn_inn;
   arma::mat f_dyn_obs;
   std::vector<arma::uword> act_j_inn;
   std::vector<arma::uword> act_j_obs;
+  arma::mat f_inn_act;
+  arma::mat f_obs_act;
+  std::vector<arma::uword> col_targets_inn;
+  std::vector<arma::uword> col_targets_obs;
+  bool inn_targets_contig = false;
+  bool obs_targets_contig = false;
 
   arma::vec c0_base;
   arma::mat cd_base;
@@ -938,6 +959,8 @@ inline RunPairDesignCtx init_run_pair_design_ctx(
   ctx.lag_pairs0 = to_zero_based_lag_pairs(lag_pairs, ctx.L_max);
   ctx.spans_obs = build_lag_spans(ctx.lag_pairs0, m, false);
   ctx.pd_has_diag.assign(ctx.L_max, false);
+  ctx.is_std_lag.assign(ctx.L_max, false);
+  ctx.wt_hi.assign(n_hi, 0.0);
   for (arma::uword d = 1; d <= ctx.L_max; ++d) {
     const arma::umat& pd = ctx.lag_pairs0[d - 1];
     std::vector<uint64_t> fwd_k, rev_k;
@@ -960,6 +983,19 @@ inline RunPairDesignCtx init_run_pair_design_ctx(
       std::sort(rev_k.begin(), rev_k.end());
       if (fwd_k != rev_k) ctx.all_pd_sym = false;
     }
+    if (!ctx.pd_has_diag[d - 1] && m > d &&
+        pd.n_rows == 2 * (m - d) && ctx.spans_obs[d - 1].size() == 2) {
+      const LagSpan& sp0 = ctx.spans_obs[d - 1][0];
+      const LagSpan& sp1 = ctx.spans_obs[d - 1][1];
+      if (sp0.s0 == 0 && sp0.s1 == d && sp0.len == m - d &&
+          sp1.s0 == d && sp1.s1 == 0 && sp1.len == m - d) {
+        ctx.is_std_lag[d - 1] = true;
+      }
+    }
+    if (d >= 2) {
+      const double N_d = 0.5 * static_cast<double>(pd.n_rows);
+      ctx.wt_hi[d - 2] = (N_d > 0.0) ? (1.0 / std::sqrt(2.0 * N_d)) : 0.0;
+    }
   }
   if (ctx.include_mlag && ctx.any_pd_diag) {
     ctx.spans_nodiag = build_lag_spans(ctx.lag_pairs0, m, true);
@@ -973,6 +1009,32 @@ inline RunPairDesignCtx init_run_pair_design_ctx(
     for (arma::uword j = 0; j < ctx.M_dyn; ++j) {
       if (j < ctx.f_dyn_inn.n_cols && !arma::all(ctx.f_dyn_inn.col(j) == 0.0)) ctx.act_j_inn.push_back(j);
       if (!arma::all(ctx.f_dyn_obs.col(j) == 0.0)) ctx.act_j_obs.push_back(j);
+    }
+    if (!ctx.act_j_inn.empty()) {
+      ctx.f_inn_act.set_size(m, ctx.act_j_inn.size());
+      ctx.col_targets_inn.resize(ctx.act_j_inn.size());
+      ctx.inn_targets_contig = true;
+      for (arma::uword jj = 0; jj < ctx.act_j_inn.size(); ++jj) {
+        const arma::uword j = ctx.act_j_inn[jj];
+        ctx.f_inn_act.col(jj) = ctx.f_dyn_inn.col(j);
+        ctx.col_targets_inn[jj] = ctx.L1 + j;
+        if (jj > 0 && ctx.col_targets_inn[jj] != ctx.col_targets_inn[jj - 1] + 1) {
+          ctx.inn_targets_contig = false;
+        }
+      }
+    }
+    if (!ctx.act_j_obs.empty()) {
+      ctx.f_obs_act.set_size(m, ctx.act_j_obs.size());
+      ctx.col_targets_obs.resize(ctx.act_j_obs.size());
+      ctx.obs_targets_contig = true;
+      for (arma::uword jj = 0; jj < ctx.act_j_obs.size(); ++jj) {
+        const arma::uword j = ctx.act_j_obs[jj];
+        ctx.f_obs_act.col(jj) = ctx.f_dyn_obs.col(j);
+        ctx.col_targets_obs[jj] = ctx.L1 + ctx.M_dyn + j;
+        if (jj > 0 && ctx.col_targets_obs[jj] != ctx.col_targets_obs[jj - 1] + 1) {
+          ctx.obs_targets_contig = false;
+        }
+      }
     }
   }
 
@@ -1062,6 +1124,21 @@ inline RunPairDesignCtx init_run_pair_design_ctx(
   return ctx;
 }
 
+inline void copy_scale_cols_into(const arma::mat& src, const arma::vec& fk, arma::mat& dst) {
+  const arma::uword nr = src.n_rows;
+  const arma::uword nc = src.n_cols;
+  dst.set_size(nr, nc);
+  if (nr == 0 || nc == 0) return;
+  const double* __restrict__ fp = fk.memptr();
+  for (arma::uword c = 0; c < nc; ++c) {
+    const double* __restrict__ sp = src.colptr(c);
+    double* __restrict__ dp = dst.colptr(c);
+    for (arma::uword r = 0; r < nr; ++r) {
+      dp[r] = sp[r] * fp[r];
+    }
+  }
+}
+
 struct LeftStratumCache {
   arma::uword s_idx = std::numeric_limits<arma::uword>::max();
   StratumFactors sf;
@@ -1069,6 +1146,11 @@ struct LeftStratumCache {
   std::vector<arma::mat> Jt_QA_nodiag;
   std::vector<arma::mat> Jt_UGA;
   std::vector<arma::mat> Jt_UHA;
+  // Hoisted A-only precomputed terms (invariant across all right strata B)
+  arma::vec c0_A;
+  arma::mat cd_A;
+  arma::mat ci_A;
+  std::vector<arma::mat> EA_list;
 };
 
 inline void populate_left_stratum_cache(
@@ -1095,6 +1177,54 @@ inline void populate_left_stratum_cache(
   } else {
     lc.Jt_UHA.clear();
   }
+
+  // Hoist A-only subtractions once per left stratum A
+  lc.c0_A = ctx.c0_base;
+  if (ctx.m > 0) {
+    subtract_uv_obs(
+      lc.c0_A.memptr(), lc.sf.Q, lc.sf.Q, lc.Jt_QA_obs, true,
+      ctx.adj_idx0, ctx.lag_pairs0, ctx.m, ctx.L_max, ctx.adj_is_contig
+    );
+  }
+  if (ctx.include_mlag && ctx.m > 0) {
+    lc.cd_A = ctx.cd_base;
+    for (arma::uword d = 1; d <= ctx.L_max; ++d) {
+      const arma::mat& W_d = ctx.pd_has_diag[d - 1] ? lc.Jt_QA_nodiag[d - 1] : lc.Jt_QA_obs[d - 1];
+      subtract_uv_obs(
+        lc.cd_A.colptr(d - 1), lc.sf.Q, W_d, lc.Jt_QA_obs, true,
+        ctx.adj_idx0, ctx.lag_pairs0, ctx.m, ctx.L_max, ctx.adj_is_contig
+      );
+    }
+  } else {
+    lc.cd_A.reset();
+  }
+  if (!ctx.act_j_inn.empty() && ctx.m > 0) {
+    lc.ci_A = ctx.ci_base;
+    const arma::mat& UGA = lc.sf.has_woodbury ? lc.sf.UG : lc.sf.Q;
+    const arma::mat& VGA = lc.sf.has_woodbury ? lc.sf.VG : lc.sf.Q;
+    const std::vector<arma::mat>& Jt_UGA = lc.sf.has_woodbury ? lc.Jt_UGA : lc.Jt_QA_obs;
+    arma::mat FA_tmp;
+    for (arma::uword jj = 0; jj < ctx.act_j_inn.size(); ++jj) {
+      const arma::uword j = ctx.act_j_inn[jj];
+      copy_scale_cols_into(VGA, ctx.f_dyn_inn.col(j), FA_tmp);
+      subtract_uv_obs(
+        lc.ci_A.colptr(jj), UGA, FA_tmp, Jt_UGA, true,
+        ctx.adj_idx0, ctx.lag_pairs0, ctx.m, ctx.L_max, ctx.adj_is_contig
+      );
+    }
+  } else {
+    lc.ci_A.reset();
+  }
+  lc.EA_list.clear();
+  if (!ctx.act_j_obs.empty() && ctx.m > 0) {
+    const arma::mat& UHA = lc.sf.has_woodbury ? lc.sf.UH : lc.sf.Q;
+    if (UHA.n_cols > 0) {
+      lc.EA_list.resize(ctx.act_j_obs.size());
+      for (arma::uword jj = 0; jj < ctx.act_j_obs.size(); ++jj) {
+        copy_scale_cols_into(lc.sf.VH, ctx.f_dyn_obs.col(ctx.act_j_obs[jj]), lc.EA_list[jj]);
+      }
+    }
+  }
 }
 
 struct PairDesignScratch {
@@ -1103,29 +1233,12 @@ struct PairDesignScratch {
   std::vector<arma::mat> J_UHB;
   arma::mat X2_0;
   arma::mat Z_d;
-  arma::mat FA;
   arma::mat FB;
-  arma::mat EA;
   arma::mat WB_EA;
   arma::mat EB;
   arma::mat X2_obs;
   arma::mat M_small;
 };
-
-inline void copy_scale_cols_into(const arma::mat& src, const arma::vec& fk, arma::mat& dst) {
-  const arma::uword nr = src.n_rows;
-  const arma::uword nc = src.n_cols;
-  dst.set_size(nr, nc);
-  if (nr == 0 || nc == 0) return;
-  const double* __restrict__ fp = fk.memptr();
-  for (arma::uword c = 0; c < nc; ++c) {
-    const double* __restrict__ sp = src.colptr(c);
-    double* __restrict__ dp = dst.colptr(c);
-    for (arma::uword r = 0; r < nr; ++r) {
-      dp[r] = sp[r] * fp[r];
-    }
-  }
-}
 
 inline void fill_pair_X_from_ctx(
     const RunPairDesignCtx& ctx,
@@ -1153,9 +1266,8 @@ inline void fill_pair_X_from_ctx(
 
   // Column 0: C0 = M_A * M_B = I_m - Q_A Q_A^T - (Q_B - Q_A (Q_A^T Q_B)) Q_B^T
   {
-    X_out.col(0) = ctx.c0_base;
+    X_out.col(0) = lc.c0_A;
     double* c0 = X_out.colptr(0);
-    subtract_uv_obs(c0, A.Q, A.Q, Jt_QA_obs, true, ctx.adj_idx0, ctx.lag_pairs0, m, L_max, ctx.adj_is_contig);
     ws.X2_0 = B.Q;
     if (A.Q.n_cols > 0 && B.Q.n_cols > 0) {
       ws.M_small = A.Q.t() * B.Q;
@@ -1166,17 +1278,14 @@ inline void fill_pair_X_from_ctx(
 
   // Columns 1..L_max: Cd = M_A * (J_d * M_B) = J_d - Q_A W_d^T - (Z_d - Q_A (Q_A^T Z_d)) Q_B^T
   if (ctx.include_mlag) {
-    X_out.cols(1, L_max) = ctx.cd_base;
+    X_out.cols(1, L_max) = lc.cd_A;
     for (arma::uword d = 1; d <= L_max; ++d) {
       double* cd = X_out.colptr(d);
-      const arma::mat& W_d = ctx.pd_has_diag[d - 1] ? lc.Jt_QA_nodiag[d - 1] : Jt_QA_obs[d - 1];
       if (ctx.pd_has_diag[d - 1]) {
         fill_J_V_single_spans_into(B.Q, ctx.spans_nodiag[d - 1], m, ws.Z_d);
       } else {
         ws.Z_d = J_QB_obs[d - 1];
       }
-
-      subtract_uv_obs(cd, A.Q, W_d, Jt_QA_obs, true, ctx.adj_idx0, ctx.lag_pairs0, m, L_max, ctx.adj_is_contig);
       if (A.Q.n_cols > 0 && ws.Z_d.n_cols > 0) {
         ws.M_small = A.Q.t() * ws.Z_d;
         ws.Z_d -= A.Q * ws.M_small;
@@ -1204,11 +1313,8 @@ inline void fill_pair_X_from_ctx(
       for (arma::uword jj = 0; jj < ctx.act_j_inn.size(); ++jj) {
         const arma::uword j = ctx.act_j_inn[jj];
         const arma::vec fk = ctx.f_dyn_inn.col(j);
-        X_out.col(L1 + j) = ctx.ci_base.col(jj);
+        X_out.col(L1 + j) = lc.ci_A.col(jj);
         double* ci = X_out.colptr(L1 + j);
-
-        copy_scale_cols_into(VGA, fk, ws.FA);
-        subtract_uv_obs(ci, UGA, ws.FA, Jt_UGA, true, ctx.adj_idx0, ctx.lag_pairs0, m, L_max, ctx.adj_is_contig);
 
         copy_scale_cols_into(VGB, fk, ws.FB);
         if (ws.FB.n_cols > 0 && UGA.n_cols > 0) {
@@ -1270,8 +1376,7 @@ inline void fill_pair_X_from_ctx(
         double* co = X_out.colptr(col_obs_base + j);
 
         if (UHA.n_cols > 0) {
-          copy_scale_cols_into(VHA, fk, ws.EA);
-          csr_mult_dense_into(B.W_b, ws.EA, ws.WB_EA);
+          csr_mult_dense_into(B.W_b, lc.EA_list[jj], ws.WB_EA);
           subtract_uv_obs(co, UHA, ws.WB_EA, Jt_UHA, true, ctx.adj_idx0, ctx.lag_pairs0, m, L_max, ctx.adj_is_contig);
         }
 
@@ -1286,6 +1391,746 @@ inline void fill_pair_X_from_ctx(
         }
       }
     }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Single-threaded exact tiled dense-operator engine (zero approximation)
+// ---------------------------------------------------------------------------
+// Forms per-stratum dense operators M = I - Q Q^T, G (Woodbury only), and H = W_b - U_H V_H^T
+// in bounded-RAM 2D tiles over (A_tile, B_tile), then evaluates all M_dyn covariates and
+// stationary lag rows in one L1-cached column pass plus strip-batched BLAS high-lag contractions.
+
+struct DenseStratumOps {
+  arma::uword m = 0;
+  bool g_eq_m = true;
+  arma::mat M; // m x m symmetric
+  arma::mat G; // m x m (only populated if !g_eq_m && need_G)
+  arma::mat H; // m x m (only populated if need_H)
+};
+
+inline DenseStratumOps build_dense_stratum_ops(
+    const CompactStratumFac& cf,
+    bool need_G,
+    bool need_H
+) {
+  DenseStratumOps op;
+  const arma::uword m = cf.m;
+  op.m = m;
+  if (m == 0) return op;
+
+  const bool has_Q = (cf.r_q > 0 && cf.q_ptr != nullptr);
+  const bool has_wb_cols = (cf.has_woodbury && cf.k_w > 0 &&
+                            cf.u_we_ptr != nullptr && cf.mu_we_ptr != nullptr &&
+                            cf.p_we_ptr != nullptr && cf.fac_we.n_elem >= cf.k_w);
+
+  if (has_Q) {
+    const arma::mat Q_view(const_cast<double*>(cf.q_ptr), m, cf.r_q, false, true);
+    op.M = -(Q_view * Q_view.t());
+    op.M.diag() += 1.0;
+    if (need_H) {
+      if (cf.VH_Q.n_rows == m && cf.VH_Q.n_cols == cf.r_q) {
+        op.H = -(Q_view * cf.VH_Q.t());
+      } else {
+        op.H.zeros(m, m);
+      }
+    }
+  } else {
+    op.M.eye(m, m);
+    if (need_H) op.H.zeros(m, m);
+  }
+
+  if (need_H) {
+    for (arma::uword i = 0; i < m; ++i) {
+      const int p0 = cf.W_b.row_ptr[i];
+      const int p1 = cf.W_b.row_ptr[i + 1];
+      for (int p = p0; p < p1; ++p) {
+        const arma::uword j = static_cast<arma::uword>(cf.W_b.col_idx[p]);
+        if (j < m) op.H(i, j) += cf.W_b.val[p];
+      }
+    }
+  }
+
+  if (has_wb_cols) {
+    op.g_eq_m = false;
+    const arma::mat mu_we_v(const_cast<double*>(cf.mu_we_ptr), m, cf.k_w, false, true);
+    if (need_G) {
+      const arma::mat u_we_v(const_cast<double*>(cf.u_we_ptr), m, cf.k_w, false, true);
+      arma::mat mu_sc = mu_we_v;
+      for (arma::uword c = 0; c < cf.k_w; ++c) mu_sc.col(c) *= cf.fac_we(c);
+      op.G = op.M + mu_sc * u_we_v.t();
+    }
+    if (need_H) {
+      const arma::mat p_we_v(const_cast<double*>(cf.p_we_ptr), m, cf.k_w, false, true);
+      op.H += mu_we_v * p_we_v.t();
+    }
+  } else {
+    op.g_eq_m = true;
+  }
+
+  return op;
+}
+
+inline double dot_contig_4way(const double* __restrict__ a, const double* __restrict__ b, arma::uword n) {
+  double s0 = 0.0, s1 = 0.0, s2 = 0.0, s3 = 0.0;
+  arma::uword i = 0;
+  for (; i + 4 <= n; i += 4) {
+    s0 += a[i] * b[i];
+    s1 += a[i + 1] * b[i + 1];
+    s2 += a[i + 2] * b[i + 2];
+    s3 += a[i + 3] * b[i + 3];
+  }
+  double s = (s0 + s1) + (s2 + s3);
+  for (; i < n; ++i) s += a[i] * b[i];
+  return s;
+}
+
+inline double eval_spans_dot(
+    const double* __restrict__ a,
+    const double* __restrict__ b,
+    const std::vector<LagSpan>& sp
+) {
+  double s = 0.0;
+  for (std::size_t k = 0; k < sp.size(); ++k) {
+    s += dot_contig_4way(a + sp[k].s0, b + sp[k].s1, sp[k].len);
+  }
+  return s;
+}
+
+inline double eval_std_lag_diag_4way(
+    const double* __restrict__ a0,
+    const double* __restrict__ b0,
+    arma::uword m,
+    arma::uword d,
+    bool same_ab
+) {
+  if (m <= d) return 0.0;
+  const arma::uword n = m - d;
+  if (same_ab) {
+    return 2.0 * dot_contig_4way(a0, a0 + d, n);
+  }
+  return dot_contig_4way(a0, b0 + d, n) + dot_contig_4way(a0 + d, b0, n);
+}
+
+inline void eval_std_lag_diag_adj_4way(
+    const double* __restrict__ a0,
+    const double* __restrict__ b0,
+    const double* __restrict__ a1,
+    const double* __restrict__ b1,
+    arma::uword m,
+    arma::uword d,
+    bool same_ab,
+    double& out_diag,
+    double& out_adj
+) {
+  if (m <= d) {
+    out_diag = 0.0;
+    out_adj = 0.0;
+    return;
+  }
+  const arma::uword n = m - d;
+  if (same_ab) {
+    out_diag = 2.0 * dot_contig_4way(a0, a0 + d, n);
+    out_adj = 2.0 * (dot_contig_4way(a1, a0 + d, n) + dot_contig_4way(a1 + d, a0, n));
+    return;
+  }
+  const double* __restrict__ a0d = a0 + d;
+  const double* __restrict__ b0d = b0 + d;
+  const double* __restrict__ a1d = a1 + d;
+  const double* __restrict__ b1d = b1 + d;
+  double sd0 = 0.0, sd1 = 0.0, sd2 = 0.0, sd3 = 0.0;
+  double sa0 = 0.0, sa1 = 0.0, sa2 = 0.0, sa3 = 0.0;
+  arma::uword u = 0;
+  for (; u + 4 <= n; u += 4) {
+    const double x0 = a0[u], x1 = a0[u + 1], x2 = a0[u + 2], x3 = a0[u + 3];
+    const double xd0 = a0d[u], xd1 = a0d[u + 1], xd2 = a0d[u + 2], xd3 = a0d[u + 3];
+    const double y0 = b0[u], y1 = b0[u + 1], y2 = b0[u + 2], y3 = b0[u + 3];
+    const double yd0 = b0d[u], yd1 = b0d[u + 1], yd2 = b0d[u + 2], yd3 = b0d[u + 3];
+    sd0 += x0 * yd0 + xd0 * y0;
+    sd1 += x1 * yd1 + xd1 * y1;
+    sd2 += x2 * yd2 + xd2 * y2;
+    sd3 += x3 * yd3 + xd3 * y3;
+    sa0 += a1[u] * yd0 + a1d[u] * y0 + x0 * b1d[u] + xd0 * b1[u];
+    sa1 += a1[u + 1] * yd1 + a1d[u + 1] * y1 + x1 * b1d[u + 1] + xd1 * b1[u + 1];
+    sa2 += a1[u + 2] * yd2 + a1d[u + 2] * y2 + x2 * b1d[u + 2] + xd2 * b1[u + 2];
+    sa3 += a1[u + 3] * yd3 + a1d[u + 3] * y3 + x3 * b1d[u + 3] + xd3 * b1[u + 3];
+  }
+  out_diag = (sd0 + sd1) + (sd2 + sd3);
+  out_adj = (sa0 + sa1) + (sa2 + sa3);
+  for (; u < n; ++u) {
+    const double x0 = a0[u], xd0 = a0d[u], y0 = b0[u], yd0 = b0d[u];
+    out_diag += x0 * yd0 + xd0 * y0;
+    out_adj += a1[u] * yd0 + a1d[u] * y0 + x0 * b1d[u] + xd0 * b1[u];
+  }
+}
+
+struct DensePairScratch {
+  arma::mat P_diag_blk;
+  arma::mat P_adj_blk;
+  arma::mat Q_hi;
+  arma::mat F_sub;
+  arma::mat tmp_diag;
+  arma::mat tmp_adj;
+  arma::mat tmp_hi;
+};
+
+// Evaluates C_j = U_A diag(f_j) U_B^T (and optionally Col 0 and C_1..C_L_max diag/adj for symmetric M_A, M_B)
+// in one L1-cached pass over columns t = 0..m-1 with zero m x m scratch allocation.
+inline void eval_weighted_block_l1(
+    const RunPairDesignCtx& ctx,
+    const arma::mat& UA,
+    const arma::mat& UB,
+    const arma::mat& F_mat,
+    const std::vector<arma::uword>& col_targets,
+    bool targets_contig,
+    bool also_col0,
+    bool also_mlag_diag_adj,
+    arma::mat& X_out,
+    DensePairScratch& dws
+) {
+  const arma::uword m = ctx.m;
+  const arma::uword L_max = ctx.L_max;
+  const arma::uword n_F = F_mat.n_cols;
+  const arma::uword n_adj = ctx.adj_idx0.n_elem;
+  const arma::uword n_hi = (L_max >= 2) ? (L_max - 1) : 0;
+  const bool same_ab = (&UA == &UB);
+  const double inv_sqrt2 = 1.0 / std::sqrt(2.0);
+  const double sqrt2 = std::sqrt(2.0);
+  const arma::uword BLK = 64;
+
+  if (n_F > 0) {
+    dws.P_diag_blk.set_size(m, BLK);
+    if (n_adj > 0) dws.P_adj_blk.set_size(n_adj, BLK);
+    if (!targets_contig) {
+      dws.tmp_diag.zeros(m, n_F);
+    }
+    if (n_adj > 0 && (!ctx.adj_is_contig || !targets_contig)) {
+      dws.tmp_adj.zeros(n_adj, n_F);
+    }
+  }
+  if (n_hi > 0 && (n_F > 0 || also_col0)) {
+    dws.Q_hi.set_size(m, n_hi);
+  }
+
+  double* c0 = also_col0 ? X_out.colptr(0) : nullptr;
+  const arma::uword col_base = (n_F > 0) ? col_targets[0] : 0;
+
+  for (arma::uword t0 = 0; t0 < m; t0 += BLK) {
+    const arma::uword tb = std::min(BLK, m - t0);
+    for (arma::uword bi = 0; bi < tb; ++bi) {
+      const arma::uword t = t0 + bi;
+      const double* __restrict__ a = UA.colptr(t);
+      const double* __restrict__ b = UB.colptr(t);
+
+      // 1. Diagonal rows 0..m-1
+      if (n_F > 0 && also_col0) {
+        double* __restrict__ pcol = dws.P_diag_blk.colptr(bi);
+        for (arma::uword i = 0; i < m; ++i) {
+          const double v = a[i] * b[i];
+          pcol[i] = v;
+          c0[i] += v;
+        }
+      } else if (n_F > 0) {
+        double* __restrict__ pcol = dws.P_diag_blk.colptr(bi);
+        for (arma::uword i = 0; i < m; ++i) pcol[i] = a[i] * b[i];
+      } else if (also_col0) {
+        for (arma::uword i = 0; i < m; ++i) c0[i] += a[i] * b[i];
+      }
+
+      // 2. Lag-1 rows m..2m-2
+      if (n_adj > 0 && m >= 2) {
+        if (ctx.adj_is_contig) {
+          const arma::uword nm1 = m - 1;
+          if (same_ab) {
+            if (n_F > 0 && also_col0) {
+              double* __restrict__ qcol = dws.P_adj_blk.colptr(bi);
+              double* __restrict__ c0_adj = c0 + m;
+              for (arma::uword i = 0; i < nm1; ++i) {
+                const double v = a[i + 1] * a[i] * sqrt2;
+                qcol[i] = v;
+                c0_adj[i] += v;
+              }
+            } else if (n_F > 0) {
+              double* __restrict__ qcol = dws.P_adj_blk.colptr(bi);
+              for (arma::uword i = 0; i < nm1; ++i) qcol[i] = a[i + 1] * a[i] * sqrt2;
+            } else if (also_col0) {
+              double* __restrict__ c0_adj = c0 + m;
+              for (arma::uword i = 0; i < nm1; ++i) c0_adj[i] += a[i + 1] * a[i] * sqrt2;
+            }
+          } else {
+            if (n_F > 0 && also_col0) {
+              double* __restrict__ qcol = dws.P_adj_blk.colptr(bi);
+              double* __restrict__ c0_adj = c0 + m;
+              for (arma::uword i = 0; i < nm1; ++i) {
+                const double v = (a[i + 1] * b[i] + a[i] * b[i + 1]) * inv_sqrt2;
+                qcol[i] = v;
+                c0_adj[i] += v;
+              }
+            } else if (n_F > 0) {
+              double* __restrict__ qcol = dws.P_adj_blk.colptr(bi);
+              for (arma::uword i = 0; i < nm1; ++i) {
+                qcol[i] = (a[i + 1] * b[i] + a[i] * b[i + 1]) * inv_sqrt2;
+              }
+            } else if (also_col0) {
+              double* __restrict__ c0_adj = c0 + m;
+              for (arma::uword i = 0; i < nm1; ++i) {
+                c0_adj[i] += (a[i + 1] * b[i] + a[i] * b[i + 1]) * inv_sqrt2;
+              }
+            }
+          }
+        } else {
+          double* qcol = (n_F > 0) ? dws.P_adj_blk.colptr(bi) : nullptr;
+          for (arma::uword k = 0; k < n_adj; ++k) {
+            const arma::uword i0 = ctx.adj_idx0(k);
+            if (i0 + 1 < m) {
+              const double v = (a[i0 + 1] * b[i0] + a[i0] * b[i0 + 1]) * inv_sqrt2;
+              if (qcol) qcol[k] = v;
+              if (also_col0) c0[m + i0] += v;
+            } else if (qcol) {
+              qcol[k] = 0.0;
+            }
+          }
+        }
+      }
+
+      // 3. High-lag Q_hi rows (d' = 2..L_max) and optional C_1..C_L_max diag + adj
+      if (also_mlag_diag_adj) {
+        const bool do_adj = ctx.adj_is_contig && (t + 1 < m);
+        const double* __restrict__ a1 = do_adj ? UA.colptr(t + 1) : nullptr;
+        const double* __restrict__ b1 = do_adj ? UB.colptr(t + 1) : nullptr;
+        for (arma::uword d = 1; d <= L_max; ++d) {
+          double s_diag = 0.0;
+          if (ctx.is_std_lag[d - 1]) {
+            if (do_adj) {
+              double s_adj = 0.0;
+              eval_std_lag_diag_adj_4way(a, b, a1, b1, m, d, same_ab, s_diag, s_adj);
+              X_out(m + t, d) = s_adj * inv_sqrt2;
+            } else {
+              s_diag = eval_std_lag_diag_4way(a, b, m, d, same_ab);
+            }
+            X_out(t, d) = s_diag;
+            if (d >= 2 && (n_F > 0 || also_col0)) {
+              dws.Q_hi(t, d - 2) = s_diag * ctx.wt_hi[d - 2];
+            }
+          } else {
+            const std::vector<LagSpan>& sp_d = ctx.pd_has_diag[d - 1]
+              ? ctx.spans_nodiag[d - 1]
+              : ctx.spans_obs[d - 1];
+            s_diag = eval_spans_dot(a, b, sp_d);
+            X_out(t, d) = s_diag;
+            if (do_adj) {
+              X_out(m + t, d) = (eval_spans_dot(a1, b, sp_d) + eval_spans_dot(a, b1, sp_d)) * inv_sqrt2;
+            }
+            if (d >= 2 && (n_F > 0 || also_col0)) {
+              const double s_obs = ctx.pd_has_diag[d - 1] ? eval_spans_dot(a, b, ctx.spans_obs[d - 1]) : s_diag;
+              dws.Q_hi(t, d - 2) = s_obs * ctx.wt_hi[d - 2];
+            }
+          }
+        }
+      } else if (n_hi > 0 && (n_F > 0 || also_col0)) {
+        for (arma::uword dp = 2; dp <= L_max; ++dp) {
+          const double s_obs = ctx.is_std_lag[dp - 1]
+            ? eval_std_lag_diag_4way(a, b, m, dp, same_ab)
+            : eval_spans_dot(a, b, ctx.spans_obs[dp - 1]);
+          dws.Q_hi(t, dp - 2) = s_obs * ctx.wt_hi[dp - 2];
+        }
+      }
+    }
+
+    // Flush L2-resident micro-block with BLAS dgemm
+    if (n_F > 0) {
+      dws.F_sub = F_mat.rows(t0, t0 + tb - 1);
+      if (targets_contig) {
+        X_out.submat(0, col_base, m - 1, col_base + n_F - 1) += dws.P_diag_blk.cols(0, tb - 1) * dws.F_sub;
+      } else {
+        dws.tmp_diag += dws.P_diag_blk.cols(0, tb - 1) * dws.F_sub;
+      }
+      if (n_adj > 0 && m >= 2) {
+        if (ctx.adj_is_contig && targets_contig) {
+          X_out.submat(m, col_base, 2 * m - 2, col_base + n_F - 1) += dws.P_adj_blk.cols(0, tb - 1) * dws.F_sub;
+        } else {
+          dws.tmp_adj += dws.P_adj_blk.cols(0, tb - 1) * dws.F_sub;
+        }
+      }
+    }
+  }
+
+  if (n_F > 0) {
+    if (!targets_contig) {
+      for (arma::uword jj = 0; jj < n_F; ++jj) {
+        X_out.submat(0, col_targets[jj], m - 1, col_targets[jj]) = dws.tmp_diag.col(jj);
+      }
+    }
+    if (n_adj > 0 && m >= 2 && (!ctx.adj_is_contig || !targets_contig)) {
+      if (ctx.adj_is_contig) {
+        for (arma::uword jj = 0; jj < n_F; ++jj) {
+          X_out.submat(m, col_targets[jj], 2 * m - 2, col_targets[jj]) = dws.tmp_adj.col(jj);
+        }
+      } else {
+        for (arma::uword k = 0; k < n_adj; ++k) {
+          const arma::uword i0 = ctx.adj_idx0(k);
+          if (i0 + 1 < m) {
+            for (arma::uword jj = 0; jj < n_F; ++jj) {
+              X_out(m + i0, col_targets[jj]) = dws.tmp_adj(k, jj);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if (also_mlag_diag_adj && !ctx.adj_is_contig && m >= 2) {
+    for (arma::uword k = 0; k < n_adj; ++k) {
+      const arma::uword i0 = ctx.adj_idx0(k);
+      if (i0 + 1 < m) {
+        const double* a0 = UA.colptr(i0);
+        const double* a1 = UA.colptr(i0 + 1);
+        const double* b0 = UB.colptr(i0);
+        const double* b1 = UB.colptr(i0 + 1);
+        for (arma::uword d = 1; d <= L_max; ++d) {
+          const std::vector<LagSpan>& sp_d = ctx.pd_has_diag[d - 1]
+            ? ctx.spans_nodiag[d - 1]
+            : ctx.spans_obs[d - 1];
+          X_out(m + i0, d) = (eval_spans_dot(a1, b0, sp_d) + eval_spans_dot(a0, b1, sp_d)) * inv_sqrt2;
+        }
+      }
+    }
+  }
+
+  if (n_hi > 0) {
+    if (also_col0) {
+      for (arma::uword h = 0; h < n_hi; ++h) {
+        X_out(2 * m - 1 + h, 0) = arma::accu(dws.Q_hi.col(h));
+      }
+    }
+    if (n_F > 0) {
+      if (targets_contig) {
+        X_out.submat(2 * m - 1, col_base, 2 * m - 1 + n_hi - 1, col_base + n_F - 1) = dws.Q_hi.t() * F_mat;
+      } else {
+        dws.tmp_hi = dws.Q_hi.t() * F_mat;
+        for (arma::uword jj = 0; jj < n_F; ++jj) {
+          X_out.submat(2 * m - 1, col_targets[jj], 2 * m - 1 + n_hi - 1, col_targets[jj]) = dws.tmp_hi.col(jj);
+        }
+      }
+    }
+  }
+}
+
+// Evaluates the (L_max - 1) x L_max high-lag stationary block for all unique (ia, ib) pairs in a tile
+// using strip-batched BLAS dgemm. Automatically switches between a single full tile dgemm (dense tiles)
+// and per-active-pair contractions (sparse/diagonal tiles) while building A_strip/B_strip once per stratum.
+inline std::vector<arma::mat> eval_mlag_hi_tile_batched(
+    const RunPairDesignCtx& ctx,
+    const std::vector<const arma::mat*>& MA_list,
+    const std::vector<const arma::mat*>& MB_list,
+    const std::vector<std::pair<arma::uword, arma::uword>>& tile_pairs
+) {
+  const arma::uword n_A = static_cast<arma::uword>(MA_list.size());
+  const arma::uword n_B = static_cast<arma::uword>(MB_list.size());
+  const arma::uword n_pairs = static_cast<arma::uword>(tile_pairs.size());
+  const arma::uword L_max = ctx.L_max;
+  const arma::uword n_hi = (L_max >= 2) ? (L_max - 1) : 0;
+  std::vector<arma::mat> out(n_pairs);
+  if (n_A == 0 || n_B == 0 || n_pairs == 0 || n_hi == 0) return out;
+
+  const arma::uword m = ctx.m;
+  const arma::uword JBLK = 64;
+  const bool use_full_dgemm = (n_pairs * 2 >= n_A * n_B);
+
+  arma::mat hi_all;
+  if (use_full_dgemm) {
+    hi_all.zeros(n_A * n_hi, n_B * L_max);
+  } else {
+    for (arma::uword p = 0; p < n_pairs; ++p) out[p].zeros(n_hi, L_max);
+  }
+
+  arma::mat A_strip(m * JBLK, n_A * n_hi);
+  arma::mat B_strip(m * JBLK, n_B * L_max);
+
+  for (arma::uword j0 = 0; j0 < m; j0 += JBLK) {
+    const arma::uword jb = std::min(JBLK, m - j0);
+    const arma::uword j1 = j0 + jb;
+    const arma::uword nrows = m * jb;
+
+    arma::mat A_view(A_strip.memptr(), nrows, n_A * n_hi, false, true);
+    A_view.zeros();
+    for (arma::uword ia = 0; ia < n_A; ++ia) {
+      const arma::mat& MA = *MA_list[ia];
+      for (arma::uword dp = 2; dp <= L_max; ++dp) {
+        const double wt = ctx.wt_hi[dp - 2];
+        const std::vector<LagSpan>& sp = ctx.spans_obs[dp - 1];
+        double* col_base = A_view.colptr(ia * n_hi + (dp - 2));
+        for (std::size_t s = 0; s < sp.size(); ++s) {
+          const arma::uword dst_lo = std::max(sp[s].s1, j0);
+          const arma::uword dst_hi = std::min(sp[s].s1 + sp[s].len, j1);
+          if (dst_lo >= dst_hi) continue;
+          const arma::uword k_start = dst_lo - sp[s].s1;
+          const arma::uword k_cnt = dst_hi - dst_lo;
+          for (arma::uword kk = 0; kk < k_cnt; ++kk) {
+            const double* __restrict__ src = MA.colptr(sp[s].s0 + k_start + kk);
+            double* __restrict__ dst = col_base + (dst_lo - j0 + kk) * m;
+            for (arma::uword r = 0; r < m; ++r) dst[r] += wt * src[r];
+          }
+        }
+      }
+    }
+
+    arma::mat B_view(B_strip.memptr(), nrows, n_B * L_max, false, true);
+    B_view.zeros();
+    for (arma::uword ib = 0; ib < n_B; ++ib) {
+      const arma::mat& MB = *MB_list[ib];
+      for (arma::uword d = 1; d <= L_max; ++d) {
+        const std::vector<LagSpan>& sp_d = ctx.pd_has_diag[d - 1]
+          ? ctx.spans_nodiag[d - 1]
+          : ctx.spans_obs[d - 1];
+        double* col_base = B_view.colptr(ib * L_max + (d - 1));
+        for (arma::uword k = 0; k < jb; ++k) {
+          const double* __restrict__ src = MB.colptr(j0 + k);
+          double* __restrict__ dst = col_base + k * m;
+          for (std::size_t s = 0; s < sp_d.size(); ++s) {
+            const double* __restrict__ s_src = src + sp_d[s].s1;
+            double* __restrict__ s_dst = dst + sp_d[s].s0;
+            const arma::uword len = sp_d[s].len;
+            for (arma::uword u = 0; u < len; ++u) s_dst[u] += s_src[u];
+          }
+        }
+      }
+    }
+
+    if (use_full_dgemm) {
+      hi_all += A_view.t() * B_view;
+    } else {
+      for (arma::uword p = 0; p < n_pairs; ++p) {
+        const arma::uword ia = tile_pairs[p].first;
+        const arma::uword ib = tile_pairs[p].second;
+        const arma::mat A_sub(A_view.colptr(ia * n_hi), nrows, n_hi, false, true);
+        const arma::mat B_sub(B_view.colptr(ib * L_max), nrows, L_max, false, true);
+        out[p] += A_sub.t() * B_sub;
+      }
+    }
+  }
+
+  if (use_full_dgemm) {
+    for (arma::uword p = 0; p < n_pairs; ++p) {
+      const arma::uword ia = tile_pairs[p].first;
+      const arma::uword ib = tile_pairs[p].second;
+      out[p] = hi_all.submat(ia * n_hi, ib * L_max, (ia + 1) * n_hi - 1, (ib + 1) * L_max - 1);
+    }
+  }
+  return out;
+}
+
+inline void fill_pair_X_dense(
+    const RunPairDesignCtx& ctx,
+    const DenseStratumOps& A,
+    const DenseStratumOps& B,
+    const arma::mat* hi_mlag_opt,
+    arma::mat& X_out,
+    DensePairScratch& dws
+) {
+  const arma::uword m = ctx.m;
+  const arma::uword L_max = ctx.L_max;
+  const arma::uword n_hi = (L_max >= 2) ? (L_max - 1) : 0;
+  X_out.zeros(ctx.n_obs, ctx.B_tot);
+  if (m == 0) return;
+
+  const arma::mat empty_f(m, 0);
+  const std::vector<arma::uword> empty_targets;
+  const bool fuse_inn = A.g_eq_m && B.g_eq_m && !ctx.act_j_inn.empty();
+
+  if (fuse_inn) {
+    eval_weighted_block_l1(
+      ctx, A.M, B.M, ctx.f_inn_act, ctx.col_targets_inn, ctx.inn_targets_contig,
+      true, ctx.include_mlag, X_out, dws
+    );
+  } else {
+    eval_weighted_block_l1(
+      ctx, A.M, B.M, empty_f, empty_targets, true,
+      true, ctx.include_mlag, X_out, dws
+    );
+    if (!ctx.act_j_inn.empty()) {
+      const arma::mat& GA = A.g_eq_m ? A.M : A.G;
+      const arma::mat& GB = B.g_eq_m ? B.M : B.G;
+      eval_weighted_block_l1(
+        ctx, GA, GB, ctx.f_inn_act, ctx.col_targets_inn, ctx.inn_targets_contig,
+        false, false, X_out, dws
+      );
+    }
+  }
+
+  if (!ctx.act_j_obs.empty()) {
+    eval_weighted_block_l1(
+      ctx, A.H, B.H, ctx.f_obs_act, ctx.col_targets_obs, ctx.obs_targets_contig,
+      false, false, X_out, dws
+    );
+  }
+
+  if (ctx.include_mlag && n_hi > 0 && hi_mlag_opt != nullptr &&
+      hi_mlag_opt->n_rows == n_hi && hi_mlag_opt->n_cols == L_max) {
+    X_out.submat(2 * m - 1, 1, 2 * m - 1 + n_hi - 1, L_max) = *hi_mlag_opt;
+  }
+}
+
+inline bool should_use_dense_pair_engine(
+    const RunPairDesignCtx& ctx,
+    const std::vector<CompactStratumFac>& cf_vec,
+    const std::vector<bool>& needed,
+    arma::uword n_unique_pairs,
+    arma::uword& tile_sz_out
+) {
+  tile_sz_out = 12;
+  if (ctx.m == 0 || ctx.m > 2500 || n_unique_pairs == 0) return false;
+
+  arma::uword max_eff_rank = 0;
+  bool any_wb = false;
+  for (std::size_t s = 0; s < cf_vec.size(); ++s) {
+    if (!needed[s]) continue;
+    const arma::uword rk = cf_vec[s].r_q + (cf_vec[s].has_woodbury ? cf_vec[s].k_w : 0);
+    if (rk > max_eff_rank) max_eff_rank = rk;
+    if (cf_vec[s].has_woodbury && cf_vec[s].k_w > 0) any_wb = true;
+  }
+
+  // Dense operators win decisively once factor rank is moderate/high (typical fMRI: r_q ~ 150-450).
+  const bool rank_worthy = (max_eff_rank >= 48) || (n_unique_pairs >= 4 && max_eff_rank >= 24);
+  if (!rank_worthy) return false;
+
+  // Bound cached DenseStratumOps memory across (A_tile + B_tile) to <= ~384 MB.
+  const std::size_t n_mats = 1 + (!ctx.act_j_obs.empty() ? 1 : 0) + ((any_wb && !ctx.act_j_inn.empty()) ? 1 : 0);
+  const std::size_t bytes_per_stratum =
+    n_mats * static_cast<std::size_t>(ctx.m) * static_cast<std::size_t>(ctx.m) * sizeof(double);
+  const std::size_t budget_bytes = 384ULL * 1024ULL * 1024ULL;
+  const std::size_t denom = std::max<std::size_t>(1, 2 * bytes_per_stratum);
+  std::size_t tsz = budget_bytes / denom;
+  if (tsz < 4) tsz = 4;
+  if (tsz > 24) tsz = 24;
+  tile_sz_out = static_cast<arma::uword>(tsz);
+  return true;
+}
+
+// Generic single-threaded 2D-tiled dense pair-design driver shared by batch design building and exact non-HAC fitting.
+// For each unique (sa0, sb0) pair, invokes callback(sa0, sb0, pair_group_idx, X_mat).
+template <typename PairCallback>
+inline void run_dense_pair_tiles(
+    const RunPairDesignCtx& ctx,
+    const std::vector<CompactStratumFac>& cf_vec,
+    const std::vector<arma::uword>& uniq_sa,
+    const std::vector<arma::uword>& uniq_sb,
+    arma::uword tile_sz,
+    PairCallback&& on_pair
+) {
+  const arma::uword S_cnt = static_cast<arma::uword>(cf_vec.size());
+  const arma::uword n_up = static_cast<arma::uword>(uniq_sa.size());
+  if (n_up == 0 || ctx.m == 0) return;
+
+  const bool need_G = !ctx.act_j_inn.empty();
+  const bool need_H = !ctx.act_j_obs.empty();
+  const arma::uword n_hi = (ctx.L_max >= 2) ? (ctx.L_max - 1) : 0;
+
+  std::vector<arma::uword> p_ord(n_up);
+  for (arma::uword p = 0; p < n_up; ++p) p_ord[p] = p;
+  std::sort(p_ord.begin(), p_ord.end(), [&](arma::uword i, arma::uword j) {
+    const arma::uword ta_i = uniq_sa[i] / tile_sz, ta_j = uniq_sa[j] / tile_sz;
+    if (ta_i != ta_j) return ta_i < ta_j;
+    const arma::uword tb_i = uniq_sb[i] / tile_sz, tb_j = uniq_sb[j] / tile_sz;
+    if (tb_i != tb_j) return tb_i < tb_j;
+    if (uniq_sa[i] != uniq_sa[j]) return uniq_sa[i] < uniq_sa[j];
+    return uniq_sb[i] < uniq_sb[j];
+  });
+
+  std::vector<int> a_slot(S_cnt, -1), b_slot(S_cnt, -1);
+  arma::mat X_buf;
+  DensePairScratch dws;
+
+  arma::uword band_start = 0;
+  while (band_start < n_up) {
+    const arma::uword ta = uniq_sa[p_ord[band_start]] / tile_sz;
+    arma::uword band_end = band_start + 1;
+    while (band_end < n_up && (uniq_sa[p_ord[band_end]] / tile_sz) == ta) ++band_end;
+
+    // Build DenseStratumOps once for all unique A strata in this ta band
+    std::vector<arma::uword> band_a_ids;
+    for (arma::uword u = band_start; u < band_end; ++u) {
+      const arma::uword a_id = uniq_sa[p_ord[u]];
+      if (a_slot[a_id] < 0) {
+        a_slot[a_id] = static_cast<int>(band_a_ids.size());
+        band_a_ids.push_back(a_id);
+      }
+    }
+    std::vector<DenseStratumOps> band_a_ops(band_a_ids.size());
+    for (std::size_t i = 0; i < band_a_ids.size(); ++i) {
+      band_a_ops[i] = build_dense_stratum_ops(cf_vec[band_a_ids[i]], need_G, need_H);
+    }
+
+    arma::uword t_start = band_start;
+    while (t_start < band_end) {
+      const arma::uword tb = uniq_sb[p_ord[t_start]] / tile_sz;
+      arma::uword t_end = t_start + 1;
+      while (t_end < band_end && (uniq_sb[p_ord[t_end]] / tile_sz) == tb) ++t_end;
+
+      // Build DenseStratumOps for unique B strata in this (ta, tb) tile not already in band_a_ops
+      std::vector<arma::uword> tile_b_ids;
+      std::vector<DenseStratumOps> tile_b_ops;
+      std::vector<const DenseStratumOps*> b_ptr_for_id;
+      for (arma::uword u = t_start; u < t_end; ++u) {
+        const arma::uword b_id = uniq_sb[p_ord[u]];
+        if (b_slot[b_id] < 0) {
+          b_slot[b_id] = static_cast<int>(tile_b_ids.size());
+          tile_b_ids.push_back(b_id);
+        }
+      }
+      tile_b_ops.reserve(tile_b_ids.size());
+      b_ptr_for_id.resize(tile_b_ids.size(), nullptr);
+      for (std::size_t j = 0; j < tile_b_ids.size(); ++j) {
+        const arma::uword b_id = tile_b_ids[j];
+        if (a_slot[b_id] >= 0) {
+          b_ptr_for_id[j] = &band_a_ops[static_cast<std::size_t>(a_slot[b_id])];
+        } else {
+          tile_b_ops.push_back(build_dense_stratum_ops(cf_vec[b_id], need_G, need_H));
+          b_ptr_for_id[j] = &tile_b_ops.back();
+        }
+      }
+
+      // Compute strip-batched high-lag stationary blocks for all active pairs in this tile
+      std::vector<arma::mat> hi_blocks;
+      if (ctx.include_mlag && n_hi > 0) {
+        std::vector<arma::uword> tile_a_ids;
+        std::vector<int> local_a_pos(band_a_ids.size(), -1);
+        std::vector<std::pair<arma::uword, arma::uword>> tile_pairs;
+        tile_pairs.reserve(t_end - t_start);
+        for (arma::uword u = t_start; u < t_end; ++u) {
+          const arma::uword pid = p_ord[u];
+          const std::size_t a_band_idx = static_cast<std::size_t>(a_slot[uniq_sa[pid]]);
+          if (local_a_pos[a_band_idx] < 0) {
+            local_a_pos[a_band_idx] = static_cast<int>(tile_a_ids.size());
+            tile_a_ids.push_back(a_band_idx);
+          }
+          const arma::uword ia_loc = static_cast<arma::uword>(local_a_pos[a_band_idx]);
+          const arma::uword ib_loc = static_cast<arma::uword>(b_slot[uniq_sb[pid]]);
+          tile_pairs.emplace_back(ia_loc, ib_loc);
+        }
+        std::vector<const arma::mat*> MA_list(tile_a_ids.size()), MB_list(tile_b_ids.size());
+        for (std::size_t i = 0; i < tile_a_ids.size(); ++i) MA_list[i] = &band_a_ops[tile_a_ids[i]].M;
+        for (std::size_t j = 0; j < tile_b_ids.size(); ++j) MB_list[j] = &b_ptr_for_id[j]->M;
+        hi_blocks = eval_mlag_hi_tile_batched(ctx, MA_list, MB_list, tile_pairs);
+      }
+
+      for (arma::uword u = t_start; u < t_end; ++u) {
+        const arma::uword pid = p_ord[u];
+        const arma::uword a_id = uniq_sa[pid];
+        const arma::uword b_id = uniq_sb[pid];
+        const DenseStratumOps& A_op = band_a_ops[static_cast<std::size_t>(a_slot[a_id])];
+        const DenseStratumOps& B_op = *b_ptr_for_id[static_cast<std::size_t>(b_slot[b_id])];
+        const arma::mat* hi_ptr = (!hi_blocks.empty()) ? &hi_blocks[u - t_start] : nullptr;
+        fill_pair_X_dense(ctx, A_op, B_op, hi_ptr, X_buf, dws);
+        on_pair(a_id, b_id, pid, X_buf);
+      }
+
+      for (std::size_t j = 0; j < tile_b_ids.size(); ++j) b_slot[tile_b_ids[j]] = -1;
+      t_start = t_end;
+    }
+
+    for (std::size_t i = 0; i < band_a_ids.size(); ++i) a_slot[band_a_ids[i]] = -1;
+    band_start = band_end;
   }
 }
 
@@ -1380,31 +2225,75 @@ Rcpp::List poet_build_pair_designs_batch_cpp(
     return i < j;
   });
 
+  // Group duplicate (sa0, sb0) requests
+  std::vector<arma::uword> uniq_sa, uniq_sb;
+  std::vector<std::pair<arma::uword, arma::uword>> uniq_ranges;
+  for (arma::uword idx = 0; idx < n_req; ) {
+    const arma::uword sa0 = sa0_vec[ord[idx]];
+    const arma::uword sb0 = sb0_vec[ord[idx]];
+    arma::uword idx_end = idx + 1;
+    while (idx_end < n_req && sa0_vec[ord[idx_end]] == sa0 && sb0_vec[ord[idx_end]] == sb0) {
+      ++idx_end;
+    }
+    uniq_sa.push_back(sa0);
+    uniq_sb.push_back(sb0);
+    uniq_ranges.emplace_back(idx, idx_end);
+    idx = idx_end;
+  }
+
+  arma::uword tile_sz = 12;
+  if (should_use_dense_pair_engine(ctx, cf_vec, needed, static_cast<arma::uword>(uniq_sa.size()), tile_sz)) {
+    run_dense_pair_tiles(
+      ctx, cf_vec, uniq_sa, uniq_sb, tile_sz,
+      [&](arma::uword /*sa0*/, arma::uword /*sb0*/, arma::uword pid, const arma::mat& X_buf) {
+        Rcpp::NumericMatrix xm = Rcpp::no_init_matrix(
+          static_cast<int>(ctx.n_obs), static_cast<int>(ctx.B_tot)
+        );
+        if (X_buf.n_elem > 0) {
+          std::memcpy(REAL(xm), X_buf.memptr(), static_cast<std::size_t>(X_buf.n_elem) * sizeof(double));
+        }
+        const arma::uword r0 = uniq_ranges[pid].first;
+        const arma::uword r1 = uniq_ranges[pid].second;
+        for (arma::uword u = r0; u < r1; ++u) out[ord[u]] = xm;
+      }
+    );
+    return out;
+  }
+
+  // Hoisted factored fallback (for tiny rank r_q or very large m) with bounded B-factor cache
   LeftStratumCache lc;
   PairDesignScratch ws;
-  arma::uword last_sa = std::numeric_limits<arma::uword>::max();
-  arma::uword last_sb = std::numeric_limits<arma::uword>::max();
-  StratumFactors sf_b;
+  std::vector<int> sf_slot(S_cnt, -1);
+  std::vector<StratumFactors> sf_cache;
+  std::vector<arma::uword> sf_ids;
+  const std::size_t max_sf_cache = 32;
+  StratumFactors sf_b_tmp;
   arma::mat X_buf;
-  Rcpp::NumericMatrix last_mat;
 
-  for (arma::uword idx = 0; idx < n_req; ++idx) {
-    const arma::uword k = ord[idx];
-    const arma::uword sa0 = sa0_vec[k];
-    const arma::uword sb0 = sb0_vec[k];
-    if (sa0 == last_sa && sb0 == last_sb) {
-      out[k] = last_mat;
-      continue;
-    }
+  for (std::size_t pid = 0; pid < uniq_sa.size(); ++pid) {
+    const arma::uword sa0 = uniq_sa[pid];
+    const arma::uword sb0 = uniq_sb[pid];
     if (sa0 != lc.s_idx) {
-      populate_left_stratum_cache(lc, sa0, expand_stratum_factors(cf_vec[sa0]), ctx);
+      if (sf_slot[sa0] >= 0) {
+        StratumFactors sf_copy = sf_cache[static_cast<std::size_t>(sf_slot[sa0])];
+        populate_left_stratum_cache(lc, sa0, std::move(sf_copy), ctx);
+      } else {
+        populate_left_stratum_cache(lc, sa0, expand_stratum_factors(cf_vec[sa0]), ctx);
+      }
     }
     const StratumFactors* b_ptr = nullptr;
     if (sb0 == sa0) {
       b_ptr = &lc.sf;
+    } else if (sf_slot[sb0] >= 0) {
+      b_ptr = &sf_cache[static_cast<std::size_t>(sf_slot[sb0])];
+    } else if (sf_cache.size() < max_sf_cache) {
+      sf_slot[sb0] = static_cast<int>(sf_cache.size());
+      sf_ids.push_back(sb0);
+      sf_cache.push_back(expand_stratum_factors(cf_vec[sb0]));
+      b_ptr = &sf_cache.back();
     } else {
-      sf_b = expand_stratum_factors(cf_vec[sb0]);
-      b_ptr = &sf_b;
+      sf_b_tmp = expand_stratum_factors(cf_vec[sb0]);
+      b_ptr = &sf_b_tmp;
     }
     fill_pair_X_from_ctx(ctx, lc, *b_ptr, X_buf, ws);
     Rcpp::NumericMatrix xm = Rcpp::no_init_matrix(
@@ -1413,10 +2302,9 @@ Rcpp::List poet_build_pair_designs_batch_cpp(
     if (X_buf.n_elem > 0) {
       std::memcpy(REAL(xm), X_buf.memptr(), static_cast<std::size_t>(X_buf.n_elem) * sizeof(double));
     }
-    last_sa = sa0;
-    last_sb = sb0;
-    last_mat = xm;
-    out[k] = xm;
+    const arma::uword r0 = uniq_ranges[pid].first;
+    const arma::uword r1 = uniq_ranges[pid].second;
+    for (arma::uword u = r0; u < r1; ++u) out[ord[u]] = xm;
   }
 
   return out;
@@ -1832,37 +2720,26 @@ Rcpp::List poet_fit_exact_nonhac_cpp(
       return i < j;
     });
 
-    LeftStratumCache lc_r;
-    PairDesignScratch ws_r;
-    StratumFactors sf_b;
-    arma::mat X_r;
-    arma::mat XtX_r;
-
-    arma::uword idx = 0;
-    while (idx < n_slots) {
-      const arma::uword s0 = s_ord[idx];
-      const arma::uword sa0 = sa0_r[s0];
-      const arma::uword sb0 = sb0_r[s0];
+    std::vector<arma::uword> uniq_sa, uniq_sb;
+    std::vector<std::pair<arma::uword, arma::uword>> uniq_ranges;
+    for (arma::uword idx = 0; idx < n_slots; ) {
+      const arma::uword sa0 = sa0_r[s_ord[idx]];
+      const arma::uword sb0 = sb0_r[s_ord[idx]];
       arma::uword idx_end = idx + 1;
       while (idx_end < n_slots && sa0_r[s_ord[idx_end]] == sa0 && sb0_r[s_ord[idx_end]] == sb0) {
         ++idx_end;
       }
+      uniq_sa.push_back(sa0);
+      uniq_sb.push_back(sb0);
+      uniq_ranges.emplace_back(idx, idx_end);
+      idx = idx_end;
+    }
 
-      if (sa0 != lc_r.s_idx) {
-        populate_left_stratum_cache(lc_r, sa0, expand_stratum_factors(cf_vec[sa0]), ctx_r);
-      }
-      const StratumFactors* b_ptr = nullptr;
-      if (sb0 == sa0) {
-        b_ptr = &lc_r.sf;
-      } else {
-        sf_b = expand_stratum_factors(cf_vec[sb0]);
-        b_ptr = &sf_b;
-      }
-
-      fill_pair_X_from_ctx(ctx_r, lc_r, *b_ptr, X_r, ws_r);
-      XtX_r = X_r.t() * X_r;
-
-      for (arma::uword u = idx; u < idx_end; ++u) {
+    auto accumulate_pair_X = [&](arma::uword pid, const arma::mat& X_r) {
+      const arma::mat XtX_r = X_r.t() * X_r;
+      const arma::uword r0 = uniq_ranges[pid].first;
+      const arma::uword r1 = uniq_ranges[pid].second;
+      for (arma::uword u = r0; u < r1; ++u) {
         const arma::uword s = s_ord[u];
         XtX_slots[s] += XtX_r;
         const std::vector<arma::uword>& p_list = slot_pairs[s];
@@ -1877,8 +2754,52 @@ Rcpp::List poet_fit_exact_nonhac_cpp(
           rhs_mat.col(p) += X_r.t() * yr;
         }
       }
+    };
 
-      idx = idx_end;
+    arma::uword tile_sz = 12;
+    if (should_use_dense_pair_engine(ctx_r, cf_vec, needed_r, static_cast<arma::uword>(uniq_sa.size()), tile_sz)) {
+      run_dense_pair_tiles(
+        ctx_r, cf_vec, uniq_sa, uniq_sb, tile_sz,
+        [&](arma::uword /*sa0*/, arma::uword /*sb0*/, arma::uword pid, const arma::mat& X_r) {
+          accumulate_pair_X(pid, X_r);
+        }
+      );
+    } else {
+      LeftStratumCache lc_r;
+      PairDesignScratch ws_r;
+      std::vector<int> sf_slot(S_cnt_r, -1);
+      std::vector<StratumFactors> sf_cache;
+      const std::size_t max_sf_cache = 32;
+      StratumFactors sf_b_tmp;
+      arma::mat X_r;
+
+      for (std::size_t pid = 0; pid < uniq_sa.size(); ++pid) {
+        const arma::uword sa0 = uniq_sa[pid];
+        const arma::uword sb0 = uniq_sb[pid];
+        if (sa0 != lc_r.s_idx) {
+          if (sf_slot[sa0] >= 0) {
+            StratumFactors sf_copy = sf_cache[static_cast<std::size_t>(sf_slot[sa0])];
+            populate_left_stratum_cache(lc_r, sa0, std::move(sf_copy), ctx_r);
+          } else {
+            populate_left_stratum_cache(lc_r, sa0, expand_stratum_factors(cf_vec[sa0]), ctx_r);
+          }
+        }
+        const StratumFactors* b_ptr = nullptr;
+        if (sb0 == sa0) {
+          b_ptr = &lc_r.sf;
+        } else if (sf_slot[sb0] >= 0) {
+          b_ptr = &sf_cache[static_cast<std::size_t>(sf_slot[sb0])];
+        } else if (sf_cache.size() < max_sf_cache) {
+          sf_slot[sb0] = static_cast<int>(sf_cache.size());
+          sf_cache.push_back(expand_stratum_factors(cf_vec[sb0]));
+          b_ptr = &sf_cache.back();
+        } else {
+          sf_b_tmp = expand_stratum_factors(cf_vec[sb0]);
+          b_ptr = &sf_b_tmp;
+        }
+        fill_pair_X_from_ctx(ctx_r, lc_r, *b_ptr, X_r, ws_r);
+        accumulate_pair_X(static_cast<arma::uword>(pid), X_r);
+      }
     }
   }
 
