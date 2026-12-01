@@ -2159,7 +2159,8 @@ inline arma::mat extract_psd_factors_inplace(
     arma::uword k_rank,
     arma::uword nC,
     arma::uword n_lags,
-    const arma::mat* probe_ptr
+    const arma::mat* probe_ptr,
+    Rcpp::IntegerVector* counts = nullptr
 ) {
   const arma::uword q = C_work.n_rows;
   arma::mat F_out(k_rank, q, arma::fill::zeros);
@@ -2231,9 +2232,17 @@ inline arma::mat extract_psd_factors_inplace(
     return F_out;
   }
 
+  if (counts) {
+    ++(*counts)[0];
+    if (np > 512) ++(*counts)[2];
+  }
   arma::mat R_inv = R_work;
   R_inv.diag() += 1e-3;
   if (!arma::inv_sympd(R_inv, R_inv)) {
+    if (counts) {
+      ++(*counts)[1];
+      if (np > 512) ++(*counts)[3];
+    }
     arma::vec eg_val;
     arma::mat eg_vec;
     poet_safe_eig_sym(eg_val, eg_vec, R_work);
@@ -3022,6 +3031,8 @@ Rcpp::NumericVector poet_stage_e_component_svec_cpp(
 
   Rcpp::NumericVector svec_out(static_cast<R_xlen_t>(d_m * m_t * nC * n_lags), 0.0);
   svec_out.attr("dim") = Rcpp::IntegerVector::create(d_m, m_t, nC, n_lags);
+  Rcpp::IntegerVector counts(4);
+  svec_out.attr("repair_counts") = counts;
   if (nC == 0 || n_sC == 0) return svec_out;
 
   Rcpp::List u0_list = Rcpp::as<Rcpp::List>(U_sub_strata[0]);
@@ -3287,7 +3298,7 @@ Rcpp::NumericVector poet_stage_e_component_svec_cpp(
       }
     }
 
-    const arma::mat F_ti = extract_psd_factors_inplace(Ci, d_m, nC, n_lags, probe_ptr);
+    const arma::mat F_ti = extract_psd_factors_inplace(Ci, d_m, nC, n_lags, probe_ptr, &counts);
     for (arma::uword la = 0; la < n_lags; ++la) {
       for (arma::uword ia = 0; ia < nC; ++ia) {
         const double* src_f = F_ti.colptr(la * nC + ia);

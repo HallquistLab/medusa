@@ -29,6 +29,36 @@
 #      stacked-panel `decon_connectivity_repair()` and post-hoc voxel-to-parcel
 #      aggregation retain shared-error parity with full operator objects.
 
+.poet_top_left_basis <- function(X, sv_tol, rk_max) {
+  m <- nrow(X)
+  p <- ncol(X)
+  if (!m || !p) return(list(U = matrix(0, m, 0L), n_want = 0L, rk = 0L))
+  if (all(is.finite(X)) && sv_tol >= 1e-4) {
+    G <- if (p <= m) crossprod(X) else tcrossprod(X)
+    eg <- tryCatch(eigen(G, symmetric = TRUE), error = function(e) NULL)
+    if (!is.null(eg) && all(is.finite(eg$values))) {
+      lambda <- pmax(eg$values, 0)
+      cutoff <- sv_tol^2 * lambda[1L]
+      n_want <- sum(lambda > cutoff)
+      rk <- min(rk_max, n_want)
+      # A Gram matrix squares the condition number. Resolve ambiguous rank
+      # decisions and ties across a truncation boundary on X itself.
+      margin <- 16 * .Machine$double.eps * max(m, p) * lambda[1L]
+      separated <- rk == 0L || rk == length(lambda) || lambda[rk] - lambda[rk + 1L] > margin
+      if (separated && all(abs(lambda - cutoff) > margin)) {
+        U <- eg$vectors[, seq_len(rk), drop = FALSE]
+        if (p <= m && rk > 0L) U <- X %*% sweep(U, 2L, sqrt(lambda[seq_len(rk)]), "/")
+        if (!rk) U <- matrix(0, m, 0L)
+        return(list(U = U, n_want = n_want, rk = rk))
+      }
+    }
+  }
+  sv <- hrf_safe_svd(X, nv = 0L)
+  n_want <- sum(sv$d > sv_tol * sv$d[1L])
+  rk <- min(rk_max, n_want)
+  list(U = sv$u[, seq_len(rk), drop = FALSE], n_want = n_want, rk = rk)
+}
+
 .poet_firm_threshold <- function(x, t1, t2) {
   ax <- abs(x)
   out <- numeric(length(x))
@@ -1211,22 +1241,19 @@ medusa_fit_shared_error_covreg <- function(
 
       rep_si <- rep_si_by_s[si]
       if (rep_si < si && !is.null(op_fac_strata[[rep_si]])) {
+        rep_fac <- op_fac_strata[[rep_si]]
         wb <- hrf_apply_whitening(
-          list(wy = wy_in, we = e_rwls_act),
+          list(wy = wy_in),
           rows = rows, ar_vec = ar_op, unit_marginal = TRUE
         )
         if (has_rwls_w && !is.null(wb$wy)) {
           if (rwls_w_sp == "innovation") {
             sw_rw <- sqrt(pmax(as.numeric(fw_eff), 1e-8))
             wb$wy <- sweep(wb$wy, 1L, sw_rw, "*")
-          } else if (!is.null(wb$we) && ncol(wb$we) > 0L) {
-            sv_we <- hrf_safe_svd(wb$we, nv = 0L)
-            pos_we <- if (length(sv_we$d)) sv_we$d > 1e-8 else logical(0L)
-            if (any(pos_we)) {
-              u_we <- sv_we$u[, pos_we, drop = FALSE]
-              fac_we <- 1.0 / sqrt(1.0 + sv_we$d[pos_we]^2) - 1.0
-              wb$wy <- wb$wy + u_we %*% sweep(crossprod(u_we, wb$wy), 1L, fac_we, "*")
-            }
+          } else if (isTRUE(rep_fac$has_woodbury) && !is.null(rep_fac$u_we) && ncol(rep_fac$u_we) > 0L) {
+            u_we <- rep_fac$u_we
+            fac_we <- rep_fac$fac_we
+            wb$wy <- wb$wy + u_we %*% sweep(crossprod(u_we, wb$wy), 1L, fac_we, "*")
           }
         }
         Q_s <- Q_strata[[rep_si]]
@@ -1236,7 +1263,7 @@ medusa_fit_shared_error_covreg <- function(
         df_strata[si] <- df_s
         c_strata[si] <- c_s
         Q_strata[[si]] <- Q_s
-        op_fac_strata[[si]] <- op_fac_strata[[rep_si]]
+        op_fac_strata[[si]] <- rep_fac
         if (need_stage_e) W_tilde_0_csr_strata[[si]] <- W_tilde_0_csr_strata[[rep_si]]
       } else {
         wb <- hrf_apply_whitening(
@@ -1269,24 +1296,24 @@ medusa_fit_shared_error_covreg <- function(
           if (!is.null(wb$wt)) wb$wt <- apply_rwls_whiten(wb$wt)
         }
 
-        nrm <- sqrt(colSums(wb$wx^2)); nrm[nrm == 0] <- 1.0
-        sv <- hrf_safe_svd(sweep(wb$wx, 2L, nrm, "/"), nv = 0L)
-        rk <- if (length(sv$d) && sv$d[1L] > 0) sum(sv$d > 1e-8 * sv$d[1L]) else 0L
+        cb_wx <- .hrf_design_space(wb$wx, basis = TRUE)
+        rk <- cb_wx$rk
         df_res <- m - rk
-        Q_tot <- if (rk > 0L) sv$u[, seq_len(rk), drop = FALSE] else matrix(0.0, m, 0L)
+        Q_tot <- cb_wx$Q
         is_sat <- !isTRUE(md_s$used_trial_design)
         df_floor_ms <- if (is_extra_only) max(120L, as.integer(floor(0.60 * m))) else 24L
         if (!is.null(wb$wt) && df_res > df_floor_ms) {
           wt <- if (rk > 0L) wb$wt - Q_tot %*% crossprod(Q_tot, wb$wt) else wb$wt
           nt <- sqrt(colSums(wt^2)); pos_t <- nt > 1e-8
           if (any(pos_t)) {
-            sv_t <- hrf_safe_svd(sweep(wt[, pos_t, drop = FALSE], 2L, nt[pos_t], "/"), nv = 0L)
             rk_max <- if (is_extra_only) min(m_target, max(0L, df_res - df_floor_ms)) else max(0L, df_res - 24L)
             sv_tol_t <- if (is_extra_only) 0.12 else 0.06
-            n_want <- if (length(sv_t$d) && sv_t$d[1L] > 0) sum(sv_t$d > sv_tol_t * sv_t$d[1L]) else 0L
-            rk_t <- min(rk_max, n_want)
-            if (rk_t > 0L) Q_tot <- cbind(Q_tot, sv_t$u[, seq_len(rk_t), drop = FALSE])
-            if (!is_extra_only) is_sat <- (n_want > rk_max)
+            tb_wt <- .poet_top_left_basis(
+              sweep(wt[, pos_t, drop = FALSE], 2L, nt[pos_t], "/"),
+              sv_tol = sv_tol_t, rk_max = rk_max
+            )
+            if (tb_wt$rk > 0L) Q_tot <- cbind(Q_tot, tb_wt$U)
+            if (!is_extra_only) is_sat <- (tb_wt$n_want > rk_max)
           }
         }
         sat_strata[si] <- is_sat
@@ -1512,9 +1539,15 @@ medusa_fit_shared_error_covreg <- function(
     d_mat_r <- NULL
     lag_pairs_r <- NULL
   }
-  .medusa_mem_log("POET Stage A done", sprintf("P=%d exact=%s", P, exact_mode))
-
   keep_runs <- which(!vapply(run_store, is.null, logical(1L)))
+  max_S_stage_a <- if (length(keep_runs)) max(vapply(run_store[keep_runs], function(rs) rs$S_cnt, integer(1L))) else 0L
+  any_wb_stage_a <- if (length(keep_runs)) {
+    any(vapply(run_store[keep_runs], function(rs) {
+      any(vapply(rs$op_fac_strata, function(f) isTRUE(f$has_woodbury), logical(1L)))
+    }, logical(1L)))
+  } else FALSE
+  .medusa_mem_log("POET Stage A done", sprintf("P=%d exact=%s max_S=%d has_wb=%s", P, exact_mode, max_S_stage_a, any_wb_stage_a))
+
   if (!length(keep_runs)) {
     return(list(unit_error_cor = NULL, shared_loading_vec = stats::setNames(numeric(P), unit_ids), shared_error_model = NULL))
   }
@@ -1966,7 +1999,17 @@ medusa_fit_shared_error_covreg <- function(
 
     active_off <- if (P >= 2L) which(row(R_poet) < col(R_poet) & abs(R_poet) > r_supp_tol, arr.ind = TRUE) else matrix(0L, 0L, 2L)
     n_act_off <- nrow(active_off)
+    .medusa_mem_log(
+      "POET Stage B cor/POET done",
+      sprintf(
+        "K=%d n_comp=%d max_comp=%d n_off=%d G_sig=%d",
+        poet_fit$K, length(comp_list),
+        if (length(comp_list)) max(lengths(comp_list)) else 0L,
+        n_act_off, G_sig
+      )
+    )
 
+    t0_diag_x <- proc.time()[3L]
     X_diag_cache <- lapply(seq_len(n_runs_act), function(r) {
       sa_r <- s_mat[rep_unit_for_sig, r]
       build_pair_X_batch_run(run_store[[r]], sa_r, sa_r, include_mlag = TRUE)
@@ -1985,6 +2028,10 @@ medusa_fit_shared_error_covreg <- function(
     Xty_diag <- poet_extract_Xty_diag_cpp(
       E_runs_list, X_diag_cache, as.integer(sig_idx),
       adj_runs_list, lp_runs_list, L_max, B_tot
+    )
+    .medusa_mem_log(
+      "POET Stage C diag designs done",
+      sprintf("G_sig=%d B_tot=%d elapsed=%.2fs", G_sig, B_tot, proc.time()[3L] - t0_diag_x)
     )
 
     gamma_obs <- 0.80
@@ -2101,6 +2148,10 @@ medusa_fit_shared_error_covreg <- function(
     use_mlag <- (w_res_global > 1e-6)
     A_tie_use <- if (use_mlag) A_tie_full else A_tie_1lag
     L_act <- if (use_mlag) L1 else 1L
+    .medusa_mem_log(
+      "POET Stage C mlag/gamma done",
+      sprintf("use_mlag=%s w_res=%.3f gamma_obs=%.2f M_dyn=%d", use_mlag, w_res_global, gamma_obs, M_dyn)
+    )
 
     build_exact_sig_pair_uncached <- function(a, b) {
       if (a == b) {
@@ -2133,6 +2184,7 @@ medusa_fit_shared_error_covreg <- function(
     Xty_bulk <- NULL
 
     if (dense_rep_mode) {
+      t0_rep <- proc.time()[3L]
       feat_u <- cbind(
         scale(vapply(seq_len(P), function(g) mean(vapply(seq_len(n_runs_act), function(r) run_store[[r]]$df_strata[s_mat[g, r]], numeric(1L))), numeric(1L))),
         scale(vapply(seq_len(P), function(g) mean(vapply(seq_len(n_runs_act), function(r) run_store[[r]]$c_strata[s_mat[g, r]], numeric(1L))), numeric(1L))),
@@ -2180,6 +2232,10 @@ medusa_fit_shared_error_covreg <- function(
       E_runs_rep <- NULL
       adj_runs_rep <- NULL
       lp_runs_rep <- NULL
+      .medusa_mem_log(
+        "POET Stage C rep/Xty_bulk done",
+        sprintf("u_off=%d G_rep=%d rep_slots=%d elapsed=%.2fs", length(u_off_keys), G_rep, length(rep_lin), proc.time()[3L] - t0_rep)
+      )
     }
 
     # Stage D: C++-Accelerated Component-Coherent Gating + Schur-Complement VC Restoration + PSD Cone
@@ -2290,6 +2346,12 @@ medusa_fit_shared_error_covreg <- function(
         ok_r <- is.finite(diag_ratios[, j]) & diag_ratios[, j] > 0
         if (any(ok_r)) vif_hac_diag[j] <- max(1.0, stats::median(diag_ratios[ok_r, j]))
       }
+      if (nC >= 16L || C_idx == 1L) {
+        .medusa_mem_log(
+          "POET Stage D diag fit done",
+          sprintf("comp=%d/%d nC=%d n_off=%d", C_idx, length(comp_list), nC, nrow(off_pairs_C))
+        )
+      }
 
       # 2. Fit active off-diagonal pairs: fast vectorized C++ pass for rep-mode non-HAC pairs
       #    (zero X_runs memory), plus bounded <= 512-pair chunks for exact / HAC pairs.
@@ -2357,6 +2419,7 @@ medusa_fit_shared_error_covreg <- function(
 
         fast_kk <- which(!exact_off_all & !hac_off_all)
         if (length(fast_kk) > 0L) {
+          t0_fast <- proc.time()[3L]
           rep_slot_lut <- integer(G_rep * G_rep)
           fast_XtX_list <- list()
           for (ka in seq_len(G_rep)) {
@@ -2390,10 +2453,17 @@ medusa_fit_shared_error_covreg <- function(
             scatter_off_fit(kk_f, fit_f)
           }
           dim(Xty_bulk) <- c(B_tot, P, P)
+          if (nC >= 16L || C_idx == 1L) {
+            .medusa_mem_log(
+              "POET Stage D fast_rep fit done",
+              sprintf("comp=%d n_fast=%d elapsed=%.2fs", C_idx, length(fast_kk), proc.time()[3L] - t0_fast)
+            )
+          }
         }
 
         exact_nonhac_kk <- which(exact_off_all & !hac_off_all)
         if (length(exact_nonhac_kk) > 0L) {
+          t0_en <- proc.time()[3L]
           sa_en <- sa_off_all[exact_nonhac_kk]
           sb_en <- sb_off_all[exact_nonhac_kk]
           en_keys <- paste0(sa_en, ":", sb_en)
@@ -2404,6 +2474,15 @@ medusa_fit_shared_error_covreg <- function(
           ub_slots <- rep_unit_for_sig[sb_en[first_en]]
           slot_sa_runs <- matrix(s_mat[ua_slots, , drop = FALSE], nrow = length(u_en_keys), ncol = n_runs_act)
           slot_sb_runs <- matrix(s_mat[ub_slots, , drop = FALSE], nrow = length(u_en_keys), ncol = n_runs_act)
+          if (nC >= 16L || C_idx == 1L) {
+            .medusa_mem_log(
+              "POET Stage D exact_nonhac start",
+              sprintf(
+                "comp=%d n_exact=%d n_slots=%d use_mlag=%s has_wb=%s",
+                C_idx, length(exact_nonhac_kk), length(u_en_keys), use_mlag, any_wb_stage_a
+              )
+            )
+          }
           fit_en <- poet_fit_exact_nonhac_cpp(
             op_fac_runs_list, E_runs_list, adj_runs_list, lp_runs_list,
             f_inn_runs_list, f_obs_runs_list,
@@ -2415,10 +2494,20 @@ medusa_fit_shared_error_covreg <- function(
           )
           scatter_off_fit(exact_nonhac_kk, fit_en)
           fit_en <- NULL
+          if (nC >= 16L || C_idx == 1L) {
+            .medusa_mem_log(
+              "POET Stage D exact_nonhac done",
+              sprintf(
+                "comp=%d n_exact=%d n_slots=%d elapsed=%.2fs",
+                C_idx, length(exact_nonhac_kk), length(u_en_keys), proc.time()[3L] - t0_en
+              )
+            )
+          }
         }
 
         hac_kk <- which(hac_off_all)
         if (length(hac_kk) > 0L) {
+          t0_hac <- proc.time()[3L]
           nb_h <- length(hac_kk)
           ch_slot_map <- new.env(parent = emptyenv())
           ch_XtX_list <- list()
@@ -2499,6 +2588,12 @@ medusa_fit_shared_error_covreg <- function(
             rep(TRUE, nb_h), ch_has_rhs, ch_rhs_over
           )
           scatter_off_fit(hac_kk, off_fit)
+          if (nC >= 16L || C_idx == 1L) {
+            .medusa_mem_log(
+              "POET Stage D HAC fit done",
+              sprintf("comp=%d n_hac=%d elapsed=%.2fs", C_idx, nb_h, proc.time()[3L] - t0_hac)
+            )
+          }
         }
 
         dim(B_raw_C) <- c(M_dyn, nC, nC)
@@ -2726,6 +2821,7 @@ medusa_fit_shared_error_covreg <- function(
       acf_c_mean <- rowMeans(acf_c_mat)
       sqrt_spec_unit <- matrix(1.0, N_freq, P)
       Gamma_mlag <- array(0.0, dim = c(L1, P, P))
+      Gamma_mlag_diag <- matrix(0.0, L1, P)
 
       for (g in seq_len(P)) {
         q_snr_g <- max(Q_port_c[g] / L_max, Q_lf_c[g], 1e-6)
@@ -2735,17 +2831,34 @@ medusa_fit_shared_error_covreg <- function(
         sp_g <- sp_g / mean(sp_g)
         sqrt_spec_unit[, g] <- sqrt(sp_g)
         r_g_psd <- as.numeric(crossprod(cos_grid, sp_g)) / N_freq
-        Gamma_mlag[, g, g] <- (sig0_cond_mlag[g]^2) * r_g_psd
+        gam_gg <- (sig0_cond_mlag[g]^2) * r_g_psd
+        Gamma_mlag_diag[, g] <- gam_gg
+        Gamma_mlag[, g, g] <- gam_gg
       }
 
       if (nrow(active_off) > 0L) {
-        for (kk in seq_len(nrow(active_off))) {
-          g <- active_off[kk, 1L]; h <- active_off[kk, 2L]
-          cross_sp <- sqrt_spec_unit[, g] * sqrt_spec_unit[, h]
-          r_gh_psd <- as.numeric(crossprod(cos_grid, cross_sp)) / N_freq
-          gam_gh <- R_poet[g, h] * sig0_cond_mlag[g] * sig0_cond_mlag[h] * r_gh_psd
-          Gamma_mlag[, g, h] <- gam_gh
-          Gamma_mlag[, h, g] <- gam_gh
+        # Dense BLAS pays off when enough off-diagonal pairs are active.
+        if (nrow(active_off) < 0.05 * choose(P, 2L)) {
+          for (kk in seq_len(nrow(active_off))) {
+            g <- active_off[kk, 1L]; h <- active_off[kk, 2L]
+            cross_sp <- sqrt_spec_unit[, g] * sqrt_spec_unit[, h]
+            r_gh_psd <- as.numeric(crossprod(cos_grid, cross_sp)) / N_freq
+            gam_gh <- R_poet[g, h] * sig0_cond_mlag[g] * sig0_cond_mlag[h] * r_gh_psd
+            Gamma_mlag[, g, h] <- gam_gh
+            Gamma_mlag[, h, g] <- gam_gh
+          }
+        } else {
+          R_sc_mlag <- R_poet * tcrossprod(sig0_cond_mlag)
+          supp_off_mask <- matrix(FALSE, P, P)
+          supp_off_mask[active_off] <- TRUE
+          supp_off_mask[active_off[, c(2L, 1L), drop = FALSE]] <- TRUE
+          R_sc_mlag[!supp_off_mask] <- 0.0
+          for (idx_l in seq_len(L1)) {
+            cross_l <- crossprod(sqrt_spec_unit, cos_grid[, idx_l] * sqrt_spec_unit) / N_freq
+            G_l <- R_sc_mlag * (0.5 * (cross_l + t(cross_l)))
+            diag(G_l) <- Gamma_mlag_diag[idx_l, ]
+            Gamma_mlag[idx_l, , ] <- G_l
+          }
         }
       }
 
@@ -2772,7 +2885,13 @@ medusa_fit_shared_error_covreg <- function(
       run_store[[r]]$vc_raw_mat <- NULL
     }
     if (P >= 128L) gc(FALSE)
-    .medusa_mem_log("POET Stage D done", sprintf("n_comp=%d max_comp=%d", length(comp_list), if (length(comp_list)) max(lengths(comp_list)) else 0L))
+    .medusa_mem_log(
+      "POET Stage D done",
+      sprintf(
+        "n_comp=%d max_comp=%d use_mlag=%s",
+        length(comp_list), if (length(comp_list)) max(lengths(comp_list)) else 0L, use_mlag
+      )
+    )
 
     shared_error_model <- list(
       version = 3L,
@@ -2839,6 +2958,7 @@ medusa_fit_shared_error_covreg <- function(
         run_scale = rs$run_scale
       )
       m_t <- rs$m_target
+      repair_counts <- c(attempts = 0L, repairs = 0L, large_attempts = 0L, large_repairs = 0L)
       f_dyn_r <- cbind(rs$e_task, rs$E_cov_env)
       e_ops <- NULL
 
@@ -2903,6 +3023,7 @@ medusa_fit_shared_error_covreg <- function(
             rsc_Cu, s2_trial_arr[, C_u, , drop = FALSE], probe_m,
             d_m, m_t, n_lags, L_max
           )
+          repair_counts <- repair_counts + attr(svec_cm, "repair_counts")
           svec_arr_r[sl_idx, , C_u, ] <- svec_cm
           svec_cm <- NULL
         }
@@ -2922,7 +3043,8 @@ medusa_fit_shared_error_covreg <- function(
         lvec = lvec_arr_r,
         svec = svec_arr_r
       )
-      .medusa_mem_log(sprintf("POET Stage E run %d/%d done", r, n_runs_act), sprintf("keep_ops=%s", keep_sem_operators))
+      .medusa_mem_log(sprintf("POET Stage E run %d/%d done", r, n_runs_act), sprintf("keep_ops=%s repairs=%d/%d large_repairs=%d/%d",
+        keep_sem_operators, repair_counts[2L], repair_counts[1L], repair_counts[4L], repair_counts[3L]))
     }
 
     return(list(
