@@ -1116,12 +1116,14 @@ hrf_compute_spatial_weights <- function(spatial_coords, spatial_groups, spatial_
 #'   (SVD fractional-ridge trial deviations with matched effective degrees of freedom
 #'   \code{fracridge} across candidates, robust to rapid ITIs and zero-mean modulation),
 #'   or \code{"auto"} (scores with \code{"condition"} first and automatically rescues
-#'   unmodeled zero-mean trial-modulated parcels/voxels via \code{"trial_ridge"} when
-#'   calibrated training-run task evidence supports it).
+#'   both zero-mean and mixed mean-plus-modulated trial-varying parcels/voxels via
+#'   \code{"trial_ridge"} when calibrated training-run task evidence supports it).
 #' @param hrf_modulators Optional trial-level parametric modulator(s) included in
-#'   Step-1 HRF scoring: either a character vector of column names in \code{events}
-#'   (e.g., \code{"rpe"}), or a per-run list of numeric vectors/matrices/data.frames
-#'   aligned with \code{events}. Default \code{NULL}.
+#'   Step-1 HRF scoring: \code{"auto"} to automatically include numeric within-condition
+#'   modulator columns present in \code{events}, a one-sided formula (e.g.,
+#'   \code{~ load_c + rpe}), a character vector of column names in \code{events},
+#'   or a per-run list of numeric vectors/matrices/data.frames aligned with
+#'   \code{events}. Default \code{NULL}.
 #' @param fracridge Target fractional effective degrees of freedom (in \code{[0.05, 0.85]})
 #'   for within-condition trial deviations when \code{amplitude_model} is
 #'   \code{"trial_ridge"} or \code{"auto"} (default \code{0.25}).
@@ -1933,13 +1935,16 @@ estimate_crossrun_hrf <- function(bold, events = NULL, tr = NULL, kernel_grid = 
         event_manifest[[r]] <- data.frame(run = names(bold)[r], voxel = voxel_ids,
           status = result2$signal_status)
         if (amplitude_model == "auto" && !is.null(des_trial_r)) {
-          # Determine within-run columns where condition lacks decisive support so pairwise LR
-          # eigendecompositions only run on strata with unrescued candidate trial activity
+          # Determine within-run columns where condition lacks decisive support or where
+          # trial_ridge substantially outperforms condition-mean scoring so pairwise LR
+          # eigendecompositions run on all candidate trial-modulated strata
           c_r2_2 <- apply(result2$scores, 2L, function(cs) if (any(is.finite(cs))) max(cs, na.rm = TRUE) else 0.0)
+          t_r2_raw_1r <- apply(res_tr_r$scores, 2L, function(cs) if (any(is.finite(cs))) max(cs, na.rm = TRUE) else 0.0)
           c_tp_2 <- if (evidence == "calibrated" && !is.null(result2$task_p)) {
             pmin(1.0, apply(result2$task_p, 2L, function(cp) if (any(is.finite(cp))) min(cp, na.rm = TRUE) else 1.0) * eff_t_1r)
           } else ifelse(c_r2_2 >= min_r2, 0.01, 1.0)
-          cond_decisive_2 <- (c_r2_2 >= max(0.04, 3.0 * min_r2)) & (c_tp_2 <= min(1e-3, 0.05 * evidence_alpha))
+          tr_dom_2 <- (t_r2_raw_1r >= max(0.05, c_r2_2 + 0.03)) & (t_r2_raw_1r >= 1.15 * pmax(0.0, c_r2_2))
+          cond_decisive_2 <- (c_r2_2 >= max(0.04, 3.0 * min_r2)) & (c_tp_2 <= min(1e-3, 0.05 * evidence_alpha)) & !tr_dom_2
           if (!is.null(spatial_groups)) {
             for (gg in unique(spatial_groups)) {
               vg <- which(spatial_groups == gg)
@@ -1982,20 +1987,26 @@ estimate_crossrun_hrf <- function(bold, events = NULL, tr = NULL, kernel_grid = 
         }
       } else if (amplitude_model == "auto" && !is.null(des_trial_r) && evidence == "calibrated") {
         # K* = 0 noise PCs selected: populate pairwise LR evidence ONLY on columns that have
-        # candidate trial_ridge signal and are not already decisively condition-supported in run r
+        # candidate trial_ridge signal and are either not decisively condition-supported or
+        # show substantial trial_ridge gain over condition-mean scoring in run r
         c_r2_1 <- apply(result$scores, 2L, function(cs) if (any(is.finite(cs))) max(cs, na.rm = TRUE) else 0.0)
+        t_r2_raw_1 <- apply(res_tr_r$scores, 2L, function(cs) if (any(is.finite(cs))) max(cs, na.rm = TRUE) else 0.0)
         c_tp_1 <- if (!is.null(result$task_p)) {
           pmin(1.0, apply(result$task_p, 2L, function(cp) if (any(is.finite(cp))) min(cp, na.rm = TRUE) else 1.0) * eff_t_1r)
         } else ifelse(c_r2_1 >= min_r2, 0.01, 1.0)
-        cond_decisive_1 <- (c_r2_1 >= max(0.04, 3.0 * min_r2)) & (c_tp_1 <= min(1e-3, 0.05 * evidence_alpha))
-        need_pw <- !cond_decisive_1 & (r2_tr_1r >= 0.5 * min_r2) & (tp_tr_1r <= min(0.25, 3.0 * evidence_alpha))
+        tr_dom_1 <- (t_r2_raw_1 >= max(0.05, c_r2_1 + 0.03)) & (t_r2_raw_1 >= 1.15 * pmax(0.0, c_r2_1))
+        cond_decisive_1 <- (c_r2_1 >= max(0.04, 3.0 * min_r2)) & (c_tp_1 <= min(1e-3, 0.05 * evidence_alpha)) & !tr_dom_1
+        need_pw <- !cond_decisive_1 & (t_r2_raw_1 >= 0.5 * min_r2) & (tp_tr_1r <= min(0.25, 3.0 * evidence_alpha))
         if (!is.null(spatial_groups)) {
           for (gg in unique(spatial_groups)) {
             vg <- which(spatial_groups == gg)
             if (length(vg) >= 2L) {
+              pl_c_g <- rowMeans(result$scores[, vg, drop = FALSE], na.rm = TRUE)
               pl_tr_g <- rowMeans(res_tr_r$scores[, vg, drop = FALSE], na.rm = TRUE)
+              mx_c_g <- if (any(is.finite(pl_c_g))) max(pl_c_g, na.rm = TRUE) else 0.0
               mx_tr_g <- if (any(is.finite(pl_tr_g))) max(pl_tr_g, na.rm = TRUE) else -Inf
-              if (!all(cond_decisive_1[vg]) && (any(need_pw[vg]) || (is.finite(mx_tr_g) && mx_tr_g >= 0.5 * min_r2))) {
+              tr_dom_g <- is.finite(mx_tr_g) && (mx_tr_g >= max(0.05, mx_c_g + 0.03)) && (mx_tr_g >= 1.15 * max(0.0, mx_c_g))
+              if (tr_dom_g || (!all(cond_decisive_1[vg]) && (any(need_pw[vg]) || (is.finite(mx_tr_g) && mx_tr_g >= 0.5 * min_r2)))) {
                 need_pw[vg] <- TRUE
               }
             }
@@ -2169,7 +2180,9 @@ estimate_crossrun_hrf <- function(bold, events = NULL, tr = NULL, kernel_grid = 
             ((mx_c_p >= min_r2) &&
               (any(pev_c$admissible[-fallback_kernel]) ||
                 (!is.null(pev_c$p_task_pool) && min(pev_c$p_task_pool, na.rm = TRUE) <= evidence_alpha)))
-          if (cond_has_task) next
+          tr_dom_p <- is.finite(mx_t_p) && (mx_t_p >= max(0.04, max(0.0, mx_c_p) + 0.020)) &&
+            (mx_t_p >= 1.12 * max(0.0, mx_c_p))
+          if (cond_has_task && !tr_dom_p) next
           pev_t <- hrf_parcel_pooled_evidence(gate_tr, scores_tr, el_t, fallback_kernel,
             evidence_alpha, min_r2, min_parcel_voxels, h_norm, kernel_cos,
             distance[, fallback_kernel], canonical_strength, rho_spatial = rs_g)
@@ -2185,7 +2198,9 @@ estimate_crossrun_hrf <- function(bold, events = NULL, tr = NULL, kernel_grid = 
           cond_sup <- if (is.null(gate)) (mx_c >= min_r2) else any(gate$task_supported[, vv])
           tr_sup <- if (is.null(gate_tr)) (mx_t >= max(min_r2, mx_c + 0.025)) else
             (any(gate_tr$task_supported[, vv]) && mx_t >= max(min_r2, mx_c + 0.015))
-          if (!cond_sup && tr_sup) adopt_tr[vv] <- TRUE
+          tr_dom_v <- is.finite(mx_t) && (mx_t >= max(0.06, max(0.0, mx_c) + 0.045)) &&
+            (mx_t >= 1.25 * max(0.0, mx_c))
+          if ((!cond_sup || tr_dom_v) && tr_sup) adopt_tr[vv] <- TRUE
         }
         if (!is.null(spatial_groups)) {
           for (gg in unique(spatial_groups)) {
@@ -2208,7 +2223,9 @@ estimate_crossrun_hrf <- function(bold, events = NULL, tr = NULL, kernel_grid = 
               ((mx_c_p >= min_r2) &&
                 (any(pev_c$admissible[-fallback_kernel]) ||
                   (!is.null(pev_c$p_task_pool) && min(pev_c$p_task_pool, na.rm = TRUE) <= evidence_alpha)))
-            if (cond_has_task) next
+            tr_dom_p <- is.finite(mx_t_p) && (mx_t_p >= max(0.04, max(0.0, mx_c_p) + 0.020)) &&
+              (mx_t_p >= 1.12 * max(0.0, mx_c_p))
+            if (cond_has_task && !tr_dom_p) next
             pev_t <- hrf_parcel_pooled_evidence(gate_tr, scores_tr, el_t, fallback_kernel,
               evidence_alpha, min_r2, min_parcel_voxels, h_norm, kernel_cos,
               distance[, fallback_kernel], canonical_strength, rho_spatial = rs_g)

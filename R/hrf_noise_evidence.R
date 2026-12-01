@@ -2143,29 +2143,35 @@ hrf_soft_boltzmann_weights <- function(scores_vec, kernel_cos, dist_fb,
 
 # Resolve optional Step-1 parametric trial modulators (`hrf_modulators`) into a
 # run-aligned list of numeric event-by-modulator matrices. Accepts:
+#   - `"auto"` (auto-discovers numeric non-structural modulator columns in `events`)
+#   - one-sided formula over `events` columns (e.g., `~ load_c + rpe`)
 #   - character vector of column names in `events` (e.g., `c("rpe", "rt")`)
 #   - run-named or positional list of numeric vectors / matrices / data.frames
 #   - single numeric vector / matrix / data.frame for single-run inputs
 hrf_resolve_modulators_input <- function(hrf_modulators, events, bold) {
-  if (is.null(hrf_modulators)) return(NULL)
+  if (is.null(hrf_modulators) || isFALSE(hrf_modulators) ||
+      (is.character(hrf_modulators) && length(hrf_modulators) == 1L && identical(hrf_modulators, "none"))) {
+    return(NULL)
+  }
   n_runs <- length(bold)
   run_names <- names(bold)
 
   coerce_mod_mat <- function(x, m_ev, r_lbl) {
     if (is.null(x) || m_ev == 0L) return(matrix(0.0, nrow = m_ev, ncol = 0L))
     if (is.data.frame(x)) {
-      num_ok <- vapply(x, is.numeric, logical(1L))
+      num_ok <- vapply(x, function(col) is.numeric(col) || is.logical(col), logical(1L))
       if (!all(num_ok)) {
         stop(sprintf("'hrf_modulators' for run '%s' contains non-numeric columns.", r_lbl), call. = FALSE)
       }
-      mat <- as.matrix(x)
+      mat <- do.call(cbind, lapply(x, as.double))
+      colnames(mat) <- names(x)
     } else if (is.matrix(x)) {
-      if (!is.numeric(x)) {
+      if (!is.numeric(x) && !is.logical(x)) {
         stop(sprintf("'hrf_modulators' matrix for run '%s' must be numeric.", r_lbl), call. = FALSE)
       }
       mat <- x
-    } else if (is.numeric(x) && is.null(dim(x))) {
-      mat <- matrix(as.numeric(x), ncol = 1L)
+    } else if ((is.numeric(x) || is.logical(x)) && is.null(dim(x))) {
+      mat <- matrix(as.double(x), ncol = 1L)
     } else {
       stop(sprintf("Unsupported 'hrf_modulators' entry for run '%s'.", r_lbl), call. = FALSE)
     }
@@ -2181,6 +2187,73 @@ hrf_resolve_modulators_input <- function(hrf_modulators, events, bold) {
   }
 
   out <- stats::setNames(vector("list", n_runs), run_names)
+  if (is.character(hrf_modulators) && length(hrf_modulators) == 1L && identical(hrf_modulators, "auto")) {
+    struct_cols <- c(
+      "onset", "duration", "condition", "trial_type", "run", "id", "subject",
+      "sub", "session", "ses", "trial", "event_index", "sample", "response_time",
+      "block", "stim_file"
+    )
+    non_empty <- which(vapply(events, function(e) is.data.frame(e) && nrow(e) >= 2L, logical(1L)))
+    if (!length(non_empty)) return(NULL)
+    common_cols <- Reduce(intersect, lapply(events[non_empty], names))
+    cand_cols <- setdiff(common_cols, struct_cols)
+    if (!length(cand_cols)) return(NULL)
+    keep_auto <- vapply(cand_cols, function(cn) {
+      all_num <- all(vapply(events[non_empty], function(ev_r) {
+        is.numeric(ev_r[[cn]]) || is.logical(ev_r[[cn]])
+      }, logical(1L)))
+      if (!all_num) return(FALSE)
+      any(vapply(events[non_empty], function(ev_r) {
+        v <- as.double(ev_r[[cn]])
+        cond_r <- as.character(ev_r$condition)
+        any(vapply(unique(cond_r), function(cc) {
+          vc <- v[!is.na(cond_r) & cond_r == cc]
+          vc <- vc[is.finite(vc)]
+          length(vc) >= 3L && stats::sd(vc) > 1e-8
+        }, logical(1L)))
+      }, logical(1L)))
+    }, logical(1L))
+    mod_cols <- cand_cols[keep_auto]
+    if (!length(mod_cols)) return(NULL)
+    for (r in seq_len(n_runs)) {
+      ev_r <- events[[r]]
+      if (nrow(ev_r) == 0L) {
+        out[[r]] <- matrix(0.0, nrow = 0L, ncol = length(mod_cols), dimnames = list(NULL, mod_cols))
+      } else {
+        out[[r]] <- coerce_mod_mat(ev_r[, mod_cols, drop = FALSE], nrow(ev_r), run_names[r])
+      }
+    }
+    return(out)
+  }
+
+  if (inherits(hrf_modulators, "formula")) {
+    if (length(hrf_modulators) != 2L) {
+      stop("When 'hrf_modulators' is a formula, it must be one-sided (e.g., ~ load_c + rpe).", call. = FALSE)
+    }
+    f_vars <- all.vars(hrf_modulators)
+    for (r in seq_len(n_runs)) {
+      ev_r <- events[[r]]
+      if (nrow(ev_r) == 0L) {
+        out[[r]] <- matrix(0.0, nrow = 0L, ncol = 0L)
+        next
+      }
+      miss_v <- setdiff(f_vars, names(ev_r))
+      if (length(miss_v)) {
+        stop(sprintf(
+          "Formula variable(s) %s specified in 'hrf_modulators' not found in events for run '%s'.",
+          paste(miss_v, collapse = ", "), run_names[r]
+        ), call. = FALSE)
+      }
+      mf_r <- stats::model.frame(hrf_modulators, data = ev_r[, f_vars, drop = FALSE], na.action = stats::na.pass)
+      mm_r <- stats::model.matrix(hrf_modulators, data = mf_r)
+      ic_r <- match("(Intercept)", colnames(mm_r), nomatch = 0L)
+      if (ic_r > 0L) mm_r <- mm_r[, -ic_r, drop = FALSE]
+      mm_r[!is.finite(mm_r)] <- 0.0
+      out[[r]] <- mm_r
+    }
+    return(out)
+  }
+
   if (is.character(hrf_modulators)) {
     mod_cols <- unique(hrf_modulators[nzchar(hrf_modulators)])
     if (!length(mod_cols)) return(NULL)
@@ -2221,7 +2294,7 @@ hrf_resolve_modulators_input <- function(hrf_modulators, events, bold) {
   }
 
   stop(
-    "'hrf_modulators' must be NULL, event column name(s), or a per-run list of numeric vectors/matrices/data.frames.",
+    "'hrf_modulators' must be NULL, 'auto', a one-sided formula, event column name(s), or a per-run list of numeric vectors/matrices/data.frames.",
     call. = FALSE
   )
 }

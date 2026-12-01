@@ -167,7 +167,7 @@ hrf_fit <- estimate_crossrun_hrf(
   parcel_boundary = "soft",           # respects atlas borders unless neighbor profiles agree
   noise_model     = "ar1",
   evidence        = "calibrated",
-  amplitude_model = "auto",           # SVD fracridge captures zero-mean modulated regions
+  amplitude_model = "auto",           # rescues zero-mean & mixed multiphase modulated regions
   selection_mode  = "soft_average",
   noise_pcs       = "auto",           # selects K* = 0 if already clean, else removes residual physio PCs
   highpass        = 128               # idempotent < 1/128 Hz DCT drift projection on valid_rows
@@ -205,9 +205,10 @@ ep_parcel <- decon_epoch_regression(
   covariates          = NULL,                # covariate-agnostic panel ready for any model
   events              = sub_obj$events,
   target_condition    = "feedback",          # repeat per task phase of interest (e.g., "cue")
-  lags                = seq(-2, 6, by = 1),  # peri-event window in seconds
-  source_model        = "impulse",           # use "duration" + trial_durations for variable RTs
+  lags                = seq(-2, 6, by = 1),  # peri-event window in seconds (or lags = 0 for single-epoch boxcars)
+  source_model        = "impulse",           # use "duration" + trial_durations for sustained/RT intervals
   duration_scale      = "rate",
+  estimation          = "auto",              # "forward" BOLD-space at lags = 0 duration; "deconvolved" across lags
   demix_other_events  = TRUE,
   other_event_model   = "auto",              # joint (T, O) trial subtraction when phases overlap
   demix_target_trials = TRUE,
@@ -226,6 +227,11 @@ panel_sub <- data.table::as.data.table(ep_parcel$panel)
 panel_sub[, id := "sub-01"]
 # arrow::write_parquet(panel_sub, "panels/sub-01_feedback_parcel_panel.parquet")
 ```
+
+::: {.callout-note}
+### Sustained Working-Memory Delays & Variable-RT Choice Epochs (`source_model = "duration"`)
+You do **not** need a separate GLM pipeline when your target epoch is a sustained boxcar of known per-trial duration (such as a $2\text{--}6\text{ s}$ working-memory delay or a variable-RT choice window). Simply call `decon_epoch_regression(..., target_condition = "delay", lags = 0, source_model = "duration", trial_durations = "duration")`. Under the default `estimation = "auto"`, MEDuSA automatically switches at `lags = 0` to a **direct multiphase forward BOLD-space solver** using the exact same cross-fitted Step 1 regional HRFs, censoring, and parcel precision weights—eliminating deconvolution boxcar-edge rounding while still returning the identical `$panel` and `$coefficients` structure (plus `identifiability_ratio` to flag collinearity between closely spaced phases; see the [Multiphase & Sustained Epochs Appendix](multiphase_forward_appendix.qmd)).
+:::
 
 ### Branch B: Voxelwise Graph-EB Maps & Focal ROI Panels
 

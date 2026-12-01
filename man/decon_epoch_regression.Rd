@@ -36,11 +36,15 @@ decon_epoch_regression(
   shared_error_method = c("poet_covreg", "legacy", "none"),
   bold = NULL,
   other_event_model = c("auto", "trial", "condition"),
+  estimation = c("auto", "deconvolved", "forward"),
   keep_sem_operators = TRUE
 )
 }
 \arguments{
-\item{deconvolution}{Result of \code{deconvolve_crossrun_hrf()}.}
+\item{deconvolution}{Result of \code{deconvolve_crossrun_hrf()}, or (for
+single-epoch forward BOLD-space modeling at \code{lags = 0} with
+\code{bold} supplied) a \code{"crossrun_hrf"} result from
+\code{\link{estimate_crossrun_hrf}}.}
 
 \item{covariates}{Optional trial-level predictors for target trials, supplied
 as: (a) a character vector of numeric/logical column names present in
@@ -265,6 +269,17 @@ spatially correlated Satterthwaite \eqn{F}-screen and switches from
 condition-mean to per-trial projection only when supported), \code{"trial"}
 (one nuisance column per non-target trial), or \code{"condition"} (one
 nuisance column per non-target condition).}
+
+\item{estimation}{Estimation space for single-epoch readouts and regression:
+\code{"auto"} (default; automatically selects direct \code{"forward"}
+multiphase BOLD-space estimation when \code{source_model = "duration"} at a
+single onset-locked lag \code{lags = 0} with observed BOLD series available,
+and uses \code{"deconvolved"} for multi-lag trajectories, off-onset lags, or
+impulse/window readouts), \code{"deconvolved"} (continuous Stage-2
+deconvolved activity readout with resolution de-mixing), or \code{"forward"}
+(alias \code{"bold"}; direct prewhitened BOLD-space multiphase forward
+operator and Woodbury random-effect GLS using Step-1 regional HRFs,
+scrubbing, and parcel precision weights).}
 
 \item{keep_sem_operators}{Logical; if \code{TRUE} (default), retains per-run
 frame-by-trial readout operators (\code{U_strata} and compact
