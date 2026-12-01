@@ -7,7 +7,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes">
 
 
-<title>Appendix B — Package Architecture, Source Reports, and Reproduction – MEDuSA</title>
+<title>Appendix C — Package Architecture, Source Reports, and Reproduction – MEDuSA</title>
 <style>
 /* Default styles provided by pandoc.
 ** See https://pandoc.org/MANUAL.html#variables-for-html for config info.
@@ -82,7 +82,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <link href="site_libs/quarto-html/quarto-syntax-highlighting-63b5708e65d6cd79cd7618c58d0c21e7.css" rel="stylesheet" id="quarto-text-highlighting-styles">
 <script src="site_libs/bootstrap/bootstrap.min.js"></script>
 <link href="site_libs/bootstrap/bootstrap-icons.css" rel="stylesheet">
-<link href="site_libs/bootstrap/bootstrap-0d3163d0c975970375c8d23ee6a07c0b.min.css" rel="stylesheet" append-hash="true" id="quarto-bootstrap" data-mode="light">
+<link href="site_libs/bootstrap/bootstrap-4db9d48769334c63c9a53a170ee5e718.min.css" rel="stylesheet" append-hash="true" id="quarto-bootstrap" data-mode="light">
 <script id="quarto-search-options" type="application/json">{
   "location": "sidebar",
   "copy-button": false,
@@ -153,7 +153,7 @@ window.Quarto = {
       <button type="button" class="quarto-btn-toggle btn" data-bs-toggle="collapse" role="button" data-bs-target=".quarto-sidebar-collapse-item" aria-controls="quarto-sidebar" aria-expanded="false" aria-label="Toggle sidebar navigation" onclick="if (window.quartoToggleHeadroom) { window.quartoToggleHeadroom(); }">
         <i class="bi bi-layout-text-sidebar-reverse"></i>
       </button>
-        <nav class="quarto-page-breadcrumbs" aria-label="Breadcrumbs"><ol class="breadcrumb"><li class="breadcrumb-item"><a href="./reporting.html">Appendices</a></li><li class="breadcrumb-item"><a href="./reference.html"><span class="chapter-title">Package Architecture, Source Reports, and Reproduction</span></a></li></ol></nav>
+        <nav class="quarto-page-breadcrumbs" aria-label="Breadcrumbs"><ol class="breadcrumb"><li class="breadcrumb-item"><a href="./multiphase_forward_appendix.html">Appendices</a></li><li class="breadcrumb-item"><a href="./reference.html"><span class="chapter-title">Package Architecture, Source Reports, and Reproduction</span></a></li></ol></nav>
         <a class="flex-grow-1" data-bs-toggle="collapse" data-bs-target=".quarto-sidebar-collapse-item" onclick="if (window.quartoToggleHeadroom) { window.quartoToggleHeadroom(); }">      
         </a>
       <button type="button" class="btn quarto-search-button" aria-label="Search" onclick="window.quartoOpenSearch();">
@@ -304,6 +304,11 @@ window.Quarto = {
       <ul id="quarto-sidebar-section-4" aria-labelledby="quarto-sidebar-section-4-label" class="collapse list-unstyled sidebar-section depth1 show">  
           <li class="sidebar-item">
   <div class="sidebar-item-container"> 
+  <a href="./multiphase_forward_appendix.html" class="sidebar-item-text sidebar-link"><span class="chapter-title">Multiphase Tasks, Sustained Epochs, and Forward vs.&nbsp;Deconvolved Estimation</span></a>
+  </div>
+</li>
+          <li class="sidebar-item">
+  <div class="sidebar-item-container"> 
   <a href="./reporting.html" class="sidebar-item-text sidebar-link"><span class="chapter-title">Reporting MEDuSA in Empirical Papers and Reviewer FAQ</span></a>
   </div>
 </li>
@@ -334,9 +339,9 @@ window.Quarto = {
 <!-- main -->
 <main class="content" id="quarto-document-content" tabindex="-1">
 
-<header id="title-block-header" class="quarto-title-block default"><nav class="quarto-page-breadcrumbs quarto-title-breadcrumbs d-none d-lg-block" aria-label="Breadcrumbs"><ol class="breadcrumb"><li class="breadcrumb-item"><a href="./reporting.html">Appendices</a></li><li class="breadcrumb-item"><a href="./reference.html"><span class="chapter-title">Package Architecture, Source Reports, and Reproduction</span></a></li></ol></nav>
+<header id="title-block-header" class="quarto-title-block default"><nav class="quarto-page-breadcrumbs quarto-title-breadcrumbs d-none d-lg-block" aria-label="Breadcrumbs"><ol class="breadcrumb"><li class="breadcrumb-item"><a href="./multiphase_forward_appendix.html">Appendices</a></li><li class="breadcrumb-item"><a href="./reference.html"><span class="chapter-title">Package Architecture, Source Reports, and Reproduction</span></a></li></ol></nav>
 <div class="quarto-title">
-<h1 class="title">Appendix B — Package Architecture, Source Reports, and Reproduction</h1>
+<h1 class="title">Appendix C — Package Architecture, Source Reports, and Reproduction</h1>
 <p class="subtitle lead">Pipeline function map, simulation regeneration commands, and methodological bibliography</p>
 </div>
 
@@ -374,7 +379,7 @@ window.Quarto = {
 <tr class="even">
 <td style="text-align: left;"><strong>Step 1 · Spatial Graph, Cross-Run HRF &amp; AR(<span class="math inline">\(p\)</span>) noise</strong></td>
 <td style="text-align: left;"><code>build_spatial_graph()</code>, <code>hrf_library()</code>, <code>estimate_crossrun_hrf()</code></td>
-<td style="text-align: left;">Zero-phase respiratory motion filtering (<code>motion_bandstop_bpm</code> / <code>motion_lowpass_hz</code>), 3D physiological HRF manifold (<code>preset = "medusa"</code>), modulator-aware (<code>hrf_modulators</code>) and Empirical-Bayes fractional-ridge trial HRF scoring (<code>amplitude_model = "auto"</code> / <code>"trial_ridge"</code>, low-rank Gram pairwise LR <span class="math inline">\(F\)</span>-test), SNR/breadth-adaptive canonical de-shrinking, training-only out-of-sample parcel (<code>t_{V-1}</code>-to-<span class="math inline">\(Z\)</span>) and edge-preserving cortical-sheet pooling (<code>pooling = "graph"</code>, local sub-grid cones), <code>GLMdenoise</code>-style cross-validated background noise-pool PCs (<code>noise_pcs = "auto"</code>), and 2-pass target-excluding REML AR(<span class="math inline">\(p\)</span>) noise refit.</td>
+<td style="text-align: left;">Zero-phase respiratory motion filtering (<code>motion_bandstop_bpm</code> / <code>motion_lowpass_hz</code>), 3D physiological HRF manifold (<code>preset = "medusa"</code>), modulator-aware (<code>hrf_modulators = "auto"</code> / formula / columns) and Empirical-Bayes fractional-ridge trial HRF scoring (<code>amplitude_model = "auto"</code> rescuing both zero-mean and mixed multiphase modulated parcels, low-rank Gram pairwise LR <span class="math inline">\(F\)</span>-test), SNR/breadth-adaptive canonical de-shrinking, training-only out-of-sample parcel (<code>t_{V-1}</code>-to-<span class="math inline">\(Z\)</span>) and edge-preserving cortical-sheet pooling (<code>pooling = "graph"</code>, local sub-grid cones), <code>GLMdenoise</code>-style cross-validated background noise-pool PCs (<code>noise_pcs = "auto"</code>), and 2-pass target-excluding REML AR(<span class="math inline">\(p\)</span>) noise refit.</td>
 </tr>
 <tr class="odd">
 <td style="text-align: left;"><strong>Step 2 · Event-informed continuous deconvolution</strong></td>
@@ -384,7 +389,7 @@ window.Quarto = {
 <tr class="even">
 <td style="text-align: left;"><strong>Step 3 · Trial-epoch readout, alignment &amp; demixing</strong></td>
 <td style="text-align: left;"><code>decon_epoch_regression()</code>, <code>align_medusa_ts()</code>, <code>evt_align_decon_files()</code></td>
-<td style="text-align: left;">Local time-averaging (kernel quadrature) onto peri-event lag grids, GCV-stabilized joint <code>(T, O)</code> collateral non-target removal (<code>demix_other_events</code>, <code>other_event_model = "auto"</code>), post-subtraction <code>S_clean_tau</code> duration gain calibration (<code>"rate"</code> vs.&nbsp;<code>"integral"</code>), uniform multi-lag target demixing (<code>demix_target_trials</code>), within-trial lag demixing (<code>demix_within_trial</code>), edge-preserving neighborhood trial-variance shrinkage (<code>tau2_shrinkage = "graph_eb"</code>), exact error propagation (<code>se_demixed</code>), and descriptive peri-event alignment (<code>align_medusa_ts()</code>).</td>
+<td style="text-align: left;">Unified <code>estimation = c("auto", "deconvolved", "forward")</code> solver combining direct BOLD-space multiphase forward estimation &amp; Woodbury random-effect GLS (with dual impulse + RT-boxcar flanking protection for <code>lags = 0</code> sustained boxcars) and continuous deconvolved kernel-quadrature readouts across lag grids, GCV-stabilized joint <code>(T, O)</code> collateral non-target removal (<code>demix_other_events</code>, <code>other_event_model = "auto"</code>), duration gain calibration (<code>"rate"</code> vs.&nbsp;<code>"integral"</code>), flanking-phase collinearity diagnostic (<code>identifiability_ratio</code>), edge-preserving neighborhood trial-variance shrinkage (<code>tau2_shrinkage = "graph_eb"</code>), exact error propagation (<code>se_demixed</code>), and descriptive peri-event alignment (<code>align_medusa_ts()</code>).</td>
 </tr>
 <tr class="odd">
 <td style="text-align: left;"><strong>Step 4 · Parcel panels, POET CovReg &amp; cohort weights</strong></td>

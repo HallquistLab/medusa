@@ -83,7 +83,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <link href="site_libs/quarto-html/quarto-syntax-highlighting-63b5708e65d6cd79cd7618c58d0c21e7.css" rel="stylesheet" id="quarto-text-highlighting-styles">
 <script src="site_libs/bootstrap/bootstrap.min.js"></script>
 <link href="site_libs/bootstrap/bootstrap-icons.css" rel="stylesheet">
-<link href="site_libs/bootstrap/bootstrap-0d3163d0c975970375c8d23ee6a07c0b.min.css" rel="stylesheet" append-hash="true" id="quarto-bootstrap" data-mode="light">
+<link href="site_libs/bootstrap/bootstrap-4db9d48769334c63c9a53a170ee5e718.min.css" rel="stylesheet" append-hash="true" id="quarto-bootstrap" data-mode="light">
 <script id="quarto-search-options" type="application/json">{
   "location": "sidebar",
   "copy-button": false,
@@ -305,6 +305,11 @@ window.Quarto = {
       <ul id="quarto-sidebar-section-4" aria-labelledby="quarto-sidebar-section-4-label" class="collapse list-unstyled sidebar-section depth1 show">  
           <li class="sidebar-item">
   <div class="sidebar-item-container"> 
+  <a href="./multiphase_forward_appendix.html" class="sidebar-item-text sidebar-link"><span class="chapter-title">Multiphase Tasks, Sustained Epochs, and Forward vs.&nbsp;Deconvolved Estimation</span></a>
+  </div>
+</li>
+          <li class="sidebar-item">
+  <div class="sidebar-item-container"> 
   <a href="./reporting.html" class="sidebar-item-text sidebar-link"><span class="chapter-title">Reporting MEDuSA in Empirical Papers and Reviewer FAQ</span></a>
   </div>
 </li>
@@ -375,9 +380,9 @@ window.Quarto = {
 <td>Steps 1–4 de-mixed parcel panel <span class="math inline">\(\to\)</span> Step 5 <code>mixed_by()</code> with participant random slopes and cohort precision weights</td>
 </tr>
 <tr class="even">
-<td>Separate firing rate from time-on-task during RT intervals</td>
+<td>Separate firing rate from time-on-task during sustained / RT intervals</td>
 <td>Sustained boxcar height (<code>"rate"</code>) or area (<code>"integral"</code>)</td>
-<td>Step 3 duration-matched forward model (<code>source_model = "duration"</code>)</td>
+<td>Step 3 duration-matched forward BOLD-space solver (<code>source_model = "duration"</code>, <code>estimation = "auto"</code>, <code>lags = 0</code>) or multi-lag trajectory</td>
 </tr>
 <tr class="odd">
 <td>Characterize how an effect evolves across peri-event time</td>
@@ -659,9 +664,9 @@ Table&nbsp;2.1: Population feedback RPE slope estimates across 16 simulated part
 <td>Useful mainly if trial-specific precision weights (<code>se_demixed</code>) or downstream M-MOMS connectivity (<a href="./medusa_step6_connectivity/medusa_step6_connectivity.html">Step 6</a>) are needed.</td>
 </tr>
 <tr class="even">
-<td><strong>Multi-phase cognitive tasks</strong> (<code>cue</code> <span class="math inline">\(\to\)</span> variable-RT <code>decision</code> <span class="math inline">\(\to\)</span> <code>feedback</code>) or <strong>subcortical / fast-HRF territories</strong></td>
+<td><strong>Multi-phase cognitive tasks</strong> (<code>cue</code> <span class="math inline">\(\to\)</span> variable-RT <code>decision</code> <span class="math inline">\(\to\)</span> <code>feedback</code>, or <code>encode</code> <span class="math inline">\(\to\)</span> <code>delay</code> <span class="math inline">\(\to\)</span> <code>probe</code>) or <strong>subcortical / fast-HRF territories</strong></td>
 <td>Canonical GLM and LSS attenuate effects when regional HRFs peak early/late or correlated trial phases overlap.</td>
-<td>Out-of-sample HRF learning (<a href="./medusa_step1_hrf_noise/medusa_step1_hrf_noise.html">Step 1</a>) + duration-aware <code>(T, O)</code> epoch de-mixing (<a href="./medusa_step3_epochs/medusa_step3_epochs.html">Step 3</a>) prevent vascular-mismatch loss and neighbor bleed.</td>
+<td>Out-of-sample HRF learning (<a href="./medusa_step1_hrf_noise/medusa_step1_hrf_noise.html">Step 1</a>) + unified <code>estimation = "auto"</code> (<a href="./medusa_step3_epochs/medusa_step3_epochs.html">Step 3</a>; <a href="./multiphase_forward_appendix.html">Multiphase Appendix</a>) combine learned regional HRFs and parcel precision weights with direct multiphase forward BOLD-space GLS for sustained boxcars and <code>(T, O)</code> de-mixing for multi-lag waves.</td>
 </tr>
 <tr class="odd">
 <td><strong>Temporally evolving or biphasic dynamics</strong> (early phasic salience vs.&nbsp;late sustained regulation, peak latency shifts)</td>

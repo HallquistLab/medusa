@@ -83,7 +83,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <link href="../site_libs/quarto-html/quarto-syntax-highlighting-63b5708e65d6cd79cd7618c58d0c21e7.css" rel="stylesheet" id="quarto-text-highlighting-styles">
 <script src="../site_libs/bootstrap/bootstrap.min.js"></script>
 <link href="../site_libs/bootstrap/bootstrap-icons.css" rel="stylesheet">
-<link href="../site_libs/bootstrap/bootstrap-0d3163d0c975970375c8d23ee6a07c0b.min.css" rel="stylesheet" append-hash="true" id="quarto-bootstrap" data-mode="light">
+<link href="../site_libs/bootstrap/bootstrap-4db9d48769334c63c9a53a170ee5e718.min.css" rel="stylesheet" append-hash="true" id="quarto-bootstrap" data-mode="light">
 <script id="quarto-search-options" type="application/json">{
   "location": "sidebar",
   "copy-button": false,
@@ -303,6 +303,11 @@ window.Quarto = {
  <span class="menu-text" id="quarto-sidebar-section-4-label">Appendices</span><i class="bi bi-chevron-right" aria-hidden="true"></i></button>
       </div>
       <ul id="quarto-sidebar-section-4" aria-labelledby="quarto-sidebar-section-4-label" class="collapse list-unstyled sidebar-section depth1 show">  
+          <li class="sidebar-item">
+  <div class="sidebar-item-container"> 
+  <a href="../multiphase_forward_appendix.html" class="sidebar-item-text sidebar-link"><span class="chapter-title">Multiphase Tasks, Sustained Epochs, and Forward vs.&nbsp;Deconvolved Estimation</span></a>
+  </div>
+</li>
           <li class="sidebar-item">
   <div class="sidebar-item-container"> 
   <a href="../reporting.html" class="sidebar-item-text sidebar-link"><span class="chapter-title">Reporting MEDuSA in Empirical Papers and Reviewer FAQ</span></a>
@@ -620,10 +625,10 @@ e \sim \mathcal{N}\!\bigl(0,\, \sigma^2 I\bigr),
 </ul>
 <p>This yields four clear options for <code>amplitude_model</code>:</p>
 <ul>
-<li><strong><code>amplitude_model = "condition"</code> (with optional <code>hrf_modulators</code>):</strong> Sets <span class="math inline">\(\beta_d = 0\)</span>, keeping only condition-mean columns (plus any named modulators such as <code>hrf_modulators = "rpe"</code>). Maximal degrees of freedom and fastest runtime, but blind to <em>unmodeled</em> zero-mean trial variance (<span class="math inline">\(\beta_0 = 0\)</span>).</li>
+<li><strong><code>amplitude_model = "condition"</code> (with optional <code>hrf_modulators</code>):</strong> Sets <span class="math inline">\(\beta_d = 0\)</span>, keeping only condition-mean columns (plus any explicit modulators supplied via <code>hrf_modulators = "auto"</code>, a one-sided formula such as <code>~ load_c + rpe</code>, or column names). Maximal degrees of freedom and fastest runtime, but blind to <em>unmodeled</em> trial variance when <code>hrf_modulators = NULL</code>.</li>
 <li><strong><code>amplitude_model = "trial"</code> (unregularized OLS):</strong> Allows unrestricted per-trial amplitudes. Recovers unsigned zero-mean trial variance on well-spaced designs (<span class="math inline">\(\text{ITI} \gtrsim 4\text{ s}\)</span>; <a href="#fig-step1-signed" class="quarto-xref">Figure&nbsp;<span>5.6</span></a>), but becomes collinear under rapid ITIs.</li>
 <li><strong><code>amplitude_model = "trial_ridge"</code> (Empirical-Bayes REML fractional ridge):</strong> Integrates out <span class="math inline">\(\beta_d\)</span> analytically to evaluate the Gaussian marginal (REML) log-likelihood gain of each candidate HRF, paired with a scale-free pairwise likelihood-ratio <span class="math inline">\(F\)</span>-test on the low-rank subspace <span class="math inline">\(\operatorname{span}(U_{k_0}, U_j)\)</span> so fast and slow HRFs compete fairly without low-pass bias.</li>
-<li><strong><code>amplitude_model = "auto"</code> (recommended general-purpose setting):</strong> Scores every unit under <code>"condition"</code> first, then automatically activates <code>"trial_ridge"</code> <em>only</em> on parcels or voxels that lack condition-mean support on training runs yet show strong fractional-ridge trial evidence. Regions with <span class="math inline">\(\beta_0 \neq 0\)</span> retain crisp condition-mean scoring, while pure zero-mean modulator regions are rescued automatically—preventing downstream latency bias and keeping modulated regions out of the background noise pool (<code>Substep 1.5</code>).</li>
+<li><strong><code>amplitude_model = "auto"</code> (recommended general-purpose setting):</strong> Scores every unit under <code>"condition"</code> first, then automatically activates <code>"trial_ridge"</code> not only on pure zero-mean modulated regions (<span class="math inline">\(\beta_0 = 0\)</span>) that lack condition-mean support, <strong>but also on multi-phase regions with mixed condition means and strong trial-by-trial modulation</strong> (such as working-memory delay parcels flanked by reaction-time probes) whenever out-of-sample fractional-ridge <span class="math inline">\(R^2\)</span> substantially exceeds condition-mean <span class="math inline">\(R^2\)</span>. Regions with clean unmodulated condition means retain crisp condition-mean scoring, while both zero-mean and strongly modulated multiphase regions are rescued automatically without requiring behavioral covariates in Step 1 (see the <a href="../multiphase_forward_appendix.html">Multiphase &amp; Sustained Epochs Appendix</a>).</li>
 </ul>
 <div id="fig-step1-signed" class="quarto-float quarto-figure quarto-figure-center anchored" alt="Comparison of generating HRF, condition-amplitude estimate, and free-trial-amplitude estimate.">
 <figure class="quarto-float quarto-float-fig figure">
@@ -635,7 +640,7 @@ Figure&nbsp;5.6: Zero-mean alternating trial amplitudes (<code>amplitude_model =
 </figcaption>
 </figure>
 </div>
-<p><strong>Choice point — Training amplitude model (<code>amplitude_model</code> &amp; <code>hrf_modulators</code>):</strong> Use <strong><code>amplitude_model = "auto"</code></strong> as the standard general-purpose choice across event-related tasks. When known centered trial modulators are already present in <code>events</code> (and Step-1 modulator conditioning aligns with your analysis plan), passing <code>hrf_modulators = c("rpe", ...)</code> with <code>"condition"</code> or <code>"auto"</code> achieves near-oracle 2-column degrees of freedom; use pure <code>"condition"</code> only when all regions of interest carry nonzero condition-mean responses.</p>
+<p><strong>Choice point — Training amplitude model (<code>amplitude_model</code> &amp; <code>hrf_modulators</code>):</strong> Use <strong><code>amplitude_model = "auto"</code></strong> as the standard general-purpose choice across single- and multi-phase event-related tasks—it keeps Step 1 completely covariate-agnostic while rescuing modulated parcels automatically. When known trial modulators are already stored in <code>events</code> and Step-1 modulator conditioning aligns with your analysis plan, passing <code>hrf_modulators = "auto"</code> (or a formula like <code>hrf_modulators = ~ load_c + rpe</code>) includes numeric within-condition modulators directly in <code>"condition"</code> or <code>"auto"</code>.</p>
 <hr>
 </section>
 </section>

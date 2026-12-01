@@ -423,15 +423,15 @@ feedback_fit <- decon_epoch_regression(
 knitr::kable(feedback_fit$summary, digits = 3)
 ```
 
-| lag | term | mean_beta_raw | mean_beta_corrected | mean_beta_multilag | mean_beta_unweighted | mean_beta_weighted | mean_beta_gls | mean_r_raw | mean_r_demixed | mean_tau2_bio | mean_gain | mean_se_trial | mean_error_ac1 | n_voxels |
-|---:|:---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| -2 | rpe | 0.120 | 0.147 | 0.157 | 0.145 | 0.147 | 0.146 | 0.732 | 0.245 | 0.243 | 0.217 | 0.279 | -0.069 | 6 |
-| -1 | rpe | 0.162 | 0.626 | 0.621 | 0.628 | 0.626 | 0.627 | 0.844 | 0.803 | 0.239 | 0.226 | 0.270 | -0.058 | 6 |
-| 0 | rpe | 0.171 | 0.733 | 0.730 | 0.737 | 0.733 | 0.730 | 0.913 | 0.825 | 0.277 | 0.231 | 0.340 | -0.093 | 6 |
-| 1 | rpe | 0.141 | 0.505 | 0.502 | 0.497 | 0.505 | 0.499 | 0.940 | 0.788 | 0.132 | 0.230 | 0.316 | 0.053 | 6 |
-| 2 | rpe | 0.087 | 0.120 | 0.117 | 0.112 | 0.120 | 0.123 | 0.837 | 0.188 | 0.224 | 0.229 | 0.339 | -0.097 | 6 |
-| 3 | rpe | 0.033 | -0.166 | -0.153 | -0.173 | -0.166 | -0.164 | 0.370 | -0.401 | 0.076 | 0.230 | 0.267 | -0.055 | 6 |
-| 4 | rpe | -0.005 | -0.131 | -0.144 | -0.127 | -0.131 | -0.132 | -0.036 | -0.248 | 0.184 | 0.231 | 0.269 | -0.067 | 6 |
+| lag | term | mean_beta_raw | mean_beta_corrected | mean_beta_multilag | mean_beta_unweighted | mean_beta_weighted | mean_beta_gls | mean_r_raw | mean_r_demixed | mean_tau2_bio | mean_gain | mean_se_trial | mean_error_ac1 | mean_identifiability_ratio | n_voxels |
+|---:|:---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| -2 | rpe | 0.120 | 0.147 | 0.157 | 0.145 | 0.147 | 0.146 | 0.732 | 0.245 | 0.243 | 0.217 | 0.279 | -0.069 | 0.067 | 6 |
+| -1 | rpe | 0.162 | 0.626 | 0.621 | 0.628 | 0.626 | 0.627 | 0.844 | 0.803 | 0.239 | 0.226 | 0.270 | -0.058 | 0.188 | 6 |
+| 0 | rpe | 0.171 | 0.733 | 0.730 | 0.737 | 0.733 | 0.730 | 0.913 | 0.825 | 0.277 | 0.231 | 0.340 | -0.093 | 0.390 | 6 |
+| 1 | rpe | 0.141 | 0.505 | 0.502 | 0.497 | 0.505 | 0.499 | 0.940 | 0.788 | 0.132 | 0.230 | 0.316 | 0.053 | 0.610 | 6 |
+| 2 | rpe | 0.087 | 0.120 | 0.117 | 0.112 | 0.120 | 0.123 | 0.837 | 0.188 | 0.224 | 0.229 | 0.339 | -0.097 | 0.781 | 6 |
+| 3 | rpe | 0.033 | -0.166 | -0.153 | -0.173 | -0.166 | -0.164 | 0.370 | -0.401 | 0.076 | 0.230 | 0.267 | -0.055 | 0.883 | 6 |
+| 4 | rpe | -0.005 | -0.131 | -0.144 | -0.127 | -0.131 | -0.132 | -0.036 | -0.248 | 0.184 | 0.231 | 0.269 | -0.067 | 0.931 | 6 |
 
 The correction uses the specified source model and readout to reduce
 mixing from other event types, overlapping target trials, and, with
@@ -603,10 +603,10 @@ decision_fit <- decon_epoch_regression(
 knitr::kable(decision_fit$summary, digits = 3)
 ```
 
-| lag | term | mean_beta_raw | mean_beta_corrected | mean_beta_multilag | mean_beta_unweighted | mean_beta_weighted | mean_beta_gls | mean_r_raw | mean_r_demixed | mean_tau2_bio | mean_gain | mean_se_trial | mean_error_ac1 | n_voxels |
-|---:|:---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| 0 | value | 0.070 | 0.285 | 0.285 | 0.262 | 0.285 | 0.277 | 0.533 | 0.326 | 0.376 | 0.309 | 0.152 | 0.048 | 6 |
-| 1 | value | 0.055 | 0.154 | 0.154 | 0.146 | 0.154 | 0.115 | 0.360 | 0.218 | 0.448 | 0.307 | 0.148 | 0.069 | 6 |
+| lag | term | mean_beta_raw | mean_beta_corrected | mean_beta_multilag | mean_beta_unweighted | mean_beta_weighted | mean_beta_gls | mean_r_raw | mean_r_demixed | mean_tau2_bio | mean_gain | mean_se_trial | mean_error_ac1 | mean_identifiability_ratio | n_voxels |
+|---:|:---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 0 | value | 0.070 | 0.285 | 0.285 | 0.262 | 0.285 | 0.277 | 0.533 | 0.326 | 0.376 | 0.309 | 0.152 | 0.048 | 0.202 | 6 |
+| 1 | value | 0.055 | 0.154 | 0.154 | 0.146 | 0.154 | 0.115 | 0.360 | 0.218 | 0.448 | 0.307 | 0.148 | 0.069 | 0.195 | 6 |
 
 The known simulated decision-height slope is 0.35. Compare the table
 with that value: a duration-aware source does not by itself eliminate

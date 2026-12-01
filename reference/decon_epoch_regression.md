@@ -41,6 +41,7 @@ decon_epoch_regression(
   shared_error_method = c("poet_covreg", "legacy", "none"),
   bold = NULL,
   other_event_model = c("auto", "trial", "condition"),
+  estimation = c("auto", "deconvolved", "forward"),
   keep_sem_operators = TRUE
 )
 ```
@@ -50,7 +51,10 @@ decon_epoch_regression(
 - deconvolution:
 
   Result of
-  [`deconvolve_crossrun_hrf()`](https://hallquistlab.github.io/medusa/reference/deconvolve_crossrun_hrf.md).
+  [`deconvolve_crossrun_hrf()`](https://hallquistlab.github.io/medusa/reference/deconvolve_crossrun_hrf.md),
+  or (for single-epoch forward BOLD-space modeling at `lags = 0` with
+  `bold` supplied) a `"crossrun_hrf"` result from
+  [`estimate_crossrun_hrf`](https://hallquistlab.github.io/medusa/reference/estimate_crossrun_hrf.md).
 
 - covariates:
 
@@ -341,6 +345,19 @@ decon_epoch_regression(
   to per-trial projection only when supported), `"trial"` (one nuisance
   column per non-target trial), or `"condition"` (one nuisance column
   per non-target condition).
+
+- estimation:
+
+  Estimation space for single-epoch readouts and regression: `"auto"`
+  (default; automatically selects direct `"forward"` multiphase
+  BOLD-space estimation when `source_model = "duration"` at a single
+  onset-locked lag `lags = 0` with observed BOLD series available, and
+  uses `"deconvolved"` for multi-lag trajectories, off-onset lags, or
+  impulse/window readouts), `"deconvolved"` (continuous Stage-2
+  deconvolved activity readout with resolution de-mixing), or
+  `"forward"` (alias `"bold"`; direct prewhitened BOLD-space multiphase
+  forward operator and Woodbury random-effect GLS using Step-1 regional
+  HRFs, scrubbing, and parcel precision weights).
 
 - keep_sem_operators:
 

@@ -86,6 +86,7 @@ per-trial operator precision weights and within-run error covariance.</p>
 <span>  shared_error_method <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"poet_covreg"</span>, <span class="st">"legacy"</span>, <span class="st">"none"</span><span class="op">)</span>,</span>
 <span>  bold <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  other_event_model <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"auto"</span>, <span class="st">"trial"</span>, <span class="st">"condition"</span><span class="op">)</span>,</span>
+<span>  estimation <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"auto"</span>, <span class="st">"deconvolved"</span>, <span class="st">"forward"</span><span class="op">)</span>,</span>
 <span>  keep_sem_operators <span class="op">=</span> <span class="cn">TRUE</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
@@ -95,7 +96,10 @@ per-trial operator precision weights and within-run error covariance.</p>
 
 
 <dl><dt id="arg-deconvolution">deconvolution<a class="anchor" aria-label="anchor" href="#arg-deconvolution"></a></dt>
-<dd><p>Result of <code><a href="deconvolve_crossrun_hrf.html">deconvolve_crossrun_hrf()</a></code>.</p></dd>
+<dd><p>Result of <code><a href="deconvolve_crossrun_hrf.html">deconvolve_crossrun_hrf()</a></code>, or (for
+single-epoch forward BOLD-space modeling at <code>lags = 0</code> with
+<code>bold</code> supplied) a <code>"crossrun_hrf"</code> result from
+<code><a href="estimate_crossrun_hrf.html">estimate_crossrun_hrf</a></code>.</p></dd>
 
 
 <dt id="arg-covariates">covariates<a class="anchor" aria-label="anchor" href="#arg-covariates"></a></dt>
@@ -380,6 +384,19 @@ spatially correlated Satterthwaite \(F\)-screen and switches from
 condition-mean to per-trial projection only when supported), <code>"trial"</code>
 (one nuisance column per non-target trial), or <code>"condition"</code> (one
 nuisance column per non-target condition).</p></dd>
+
+
+<dt id="arg-estimation">estimation<a class="anchor" aria-label="anchor" href="#arg-estimation"></a></dt>
+<dd><p>Estimation space for single-epoch readouts and regression:
+<code>"auto"</code> (default; automatically selects direct <code>"forward"</code>
+multiphase BOLD-space estimation when <code>source_model = "duration"</code> at a
+single onset-locked lag <code>lags = 0</code> with observed BOLD series available,
+and uses <code>"deconvolved"</code> for multi-lag trajectories, off-onset lags, or
+impulse/window readouts), <code>"deconvolved"</code> (continuous Stage-2
+deconvolved activity readout with resolution de-mixing), or <code>"forward"</code>
+(alias <code>"bold"</code>; direct prewhitened BOLD-space multiphase forward
+operator and Woodbury random-effect GLS using Step-1 regional HRFs,
+scrubbing, and parcel precision weights).</p></dd>
 
 
 <dt id="arg-keep-sem-operators">keep_sem_operators<a class="anchor" aria-label="anchor" href="#arg-keep-sem-operators"></a></dt>

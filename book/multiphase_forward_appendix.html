@@ -1,0 +1,1147 @@
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en" xml:lang="en"><head>
+
+<meta charset="utf-8">
+<meta name="generator" content="quarto-1.11.9">
+
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes">
+
+
+<title>Appendix A — Multiphase Tasks, Sustained Epochs, and Forward vs.&nbsp;Deconvolved Estimation – MEDuSA</title>
+<style>
+/* Default styles provided by pandoc.
+** See https://pandoc.org/MANUAL.html#variables-for-html for config info.
+*/
+span.smallcaps{font-variant: small-caps;}
+div.columns{display: flex; gap: 1.5em;}
+div.column{flex: auto;}
+@media screen {
+div.columns{gap: min(4vw, 1.5em);}
+div.column{overflow-x: auto;}
+}
+div.hanging-indent{margin-left: 1.5em; text-indent: -1.5em;}
+ul.task-list{list-style: none;}
+ul.task-list li input[type="checkbox"] {
+  width: 0.8em;
+  margin: 0 0.8em 0.2em -1em; /* quarto-specific, see https://github.com/quarto-dev/quarto-cli/issues/4556 */ 
+  vertical-align: middle;
+}
+/* CSS for syntax highlighting */
+html { -webkit-text-size-adjust: 100%; }
+pre > code.sourceCode { white-space: pre; position: relative; }
+pre > code.sourceCode > span { display: inline-block; line-height: 1.25; }
+pre > code.sourceCode > span:empty { height: 1.2em; }
+.sourceCode { overflow: visible; }
+code.sourceCode > span { color: inherit; text-decoration: inherit; }
+div.sourceCode { margin: 1em 0; }
+pre.sourceCode { margin: 0; }
+@media screen {
+div.sourceCode { overflow: auto; }
+}
+@media print {
+pre > code.sourceCode { white-space: pre-wrap; }
+pre > code.sourceCode > span { text-indent: -5em; padding-left: 5em; }
+}
+pre.numberSource code
+  { counter-reset: source-line 0; }
+pre.numberSource code > span
+  { position: relative; left: -4em; counter-increment: source-line; }
+pre.numberSource code > span > a:first-child::before
+  { content: counter(source-line);
+    position: relative; left: -1em; text-align: right; vertical-align: baseline;
+    border: none; display: inline-block;
+    -webkit-touch-callout: none; -webkit-user-select: none;
+    -khtml-user-select: none; -moz-user-select: none;
+    -ms-user-select: none; user-select: none;
+    padding: 0 4px; width: 4em;
+  }
+pre.numberSource { margin-left: 3em;  padding-left: 4px; }
+div.sourceCode
+  {   }
+@media screen {
+pre > code.sourceCode > span > a:first-child::before { text-decoration: underline; }
+}
+</style>
+
+
+<script src="site_libs/quarto-nav/quarto-nav.js"></script>
+<script src="site_libs/quarto-nav/headroom.min.js"></script>
+<script src="site_libs/clipboard/clipboard.min.js"></script>
+<script src="site_libs/quarto-search/autocomplete.umd.js"></script>
+<script src="site_libs/quarto-search/fuse.min.js"></script>
+<script src="site_libs/quarto-search/quarto-search.js"></script>
+<meta name="quarto:offset" content="./">
+<link href="./reporting.html" rel="next">
+<link href="./evidence.html" rel="prev">
+<script src="site_libs/quarto-html/quarto.js" type="module"></script>
+<script src="site_libs/quarto-html/tabsets/tabsets.js" type="module"></script>
+<script src="site_libs/quarto-html/scrollable-regions/scrollable-regions.js" type="module"></script>
+<script src="site_libs/quarto-html/popper.min.js"></script>
+<script src="site_libs/quarto-html/tippy.umd.min.js"></script>
+<script src="site_libs/quarto-html/anchor.min.js"></script>
+<link href="site_libs/quarto-html/tippy.css" rel="stylesheet">
+<link href="site_libs/quarto-html/quarto-syntax-highlighting-63b5708e65d6cd79cd7618c58d0c21e7.css" rel="stylesheet" id="quarto-text-highlighting-styles">
+<script src="site_libs/bootstrap/bootstrap.min.js"></script>
+<link href="site_libs/bootstrap/bootstrap-icons.css" rel="stylesheet">
+<link href="site_libs/bootstrap/bootstrap-4db9d48769334c63c9a53a170ee5e718.min.css" rel="stylesheet" append-hash="true" id="quarto-bootstrap" data-mode="light">
+<script id="quarto-search-options" type="application/json">{
+  "location": "sidebar",
+  "copy-button": false,
+  "collapse-after": 3,
+  "panel-placement": "start",
+  "type": "textbox",
+  "limit": 50,
+  "keyboard-shortcut": [
+    "f",
+    "/",
+    "s"
+  ],
+  "show-item-context": false,
+  "language": {
+    "search-no-results-text": "No results",
+    "search-matching-documents-text": "matching documents",
+    "search-copy-link-title": "Copy link to search",
+    "search-hide-matches-text": "Hide additional matches",
+    "search-more-match-text": "more match in this document",
+    "search-more-matches-text": "more matches in this document",
+    "search-clear-button-title": "Clear",
+    "search-text-placeholder": "",
+    "search-detached-cancel-button-title": "Cancel",
+    "search-submit-button-title": "Submit",
+    "search-label": "Search"
+  }
+}</script>
+
+  <script src="https://cdnjs.cloudflare.com/polyfill/v3/polyfill.min.js?features=es6"></script>
+  <script defer="" src="https://cdn.jsdelivr.net/npm/mathjax@4/tex-chtml.js" type="text/javascript"></script>
+
+<script type="text/javascript">
+const typesetMath = (el) => {
+  if (window.MathJax) {
+    // MathJax Typeset
+    window.MathJax.typeset([el]);
+  } else if (window.katex) {
+    // KaTeX Render
+    var mathElements = el.getElementsByClassName("math");
+    var macros = [];
+    for (var i = 0; i < mathElements.length; i++) {
+      var texText = mathElements[i].firstChild;
+      if (mathElements[i].tagName == "SPAN" && texText && texText.data) {
+        window.katex.render(texText.data, mathElements[i], {
+          displayMode: mathElements[i].classList.contains('display'),
+          throwOnError: false,
+          macros: macros,
+          fleqn: false
+        });
+      }
+    }
+  }
+}
+window.Quarto = {
+  typesetMath
+};
+</script>
+
+<link rel="stylesheet" href="book.css">
+</head>
+
+<body class="nav-sidebar floating quarto-light"><a id="quarto-skip-link" class="visually-hidden-focusable" href="#quarto-document-content">Skip to main content</a>
+
+<div id="quarto-search-results"></div>
+  <header id="quarto-header" class="headroom fixed-top">
+  <nav class="quarto-secondary-nav" aria-label="Toolbar">
+    <div class="container-fluid d-flex">
+      <button type="button" class="quarto-btn-toggle btn" data-bs-toggle="collapse" role="button" data-bs-target=".quarto-sidebar-collapse-item" aria-controls="quarto-sidebar" aria-expanded="false" aria-label="Toggle sidebar navigation" onclick="if (window.quartoToggleHeadroom) { window.quartoToggleHeadroom(); }">
+        <i class="bi bi-layout-text-sidebar-reverse"></i>
+      </button>
+        <nav class="quarto-page-breadcrumbs" aria-label="Breadcrumbs"><ol class="breadcrumb"><li class="breadcrumb-item"><a href="./multiphase_forward_appendix.html">Appendices</a></li><li class="breadcrumb-item"><a href="./multiphase_forward_appendix.html"><span class="chapter-title">Multiphase Tasks, Sustained Epochs, and Forward vs.&nbsp;Deconvolved Estimation</span></a></li></ol></nav>
+        <a class="flex-grow-1" data-bs-toggle="collapse" data-bs-target=".quarto-sidebar-collapse-item" onclick="if (window.quartoToggleHeadroom) { window.quartoToggleHeadroom(); }">      
+        </a>
+      <button type="button" class="btn quarto-search-button" aria-label="Search" onclick="window.quartoOpenSearch();">
+        <i class="bi bi-search"></i>
+      </button>
+    </div>
+  </nav>
+</header>
+<!-- content -->
+<div id="quarto-content" class="quarto-container page-columns page-rows-contents page-layout-article">
+<!-- sidebar -->
+  <nav id="quarto-sidebar" class="sidebar collapse collapse-horizontal quarto-sidebar-collapse-item sidebar-navigation floating overflow-auto" aria-label="Site">
+    <div class="pt-lg-2 mt-2 text-left sidebar-header">
+    <div class="sidebar-title mb-0 py-0">
+      <a href="./">MEDuSA</a> 
+        <div class="sidebar-tools-main">
+    <a href="https://github.com/HallquistLab/medusa" title="Source Code" class="quarto-navigation-tool px-1" aria-label="Source Code"><i class="bi bi-github"></i></a>
+</div>
+    </div>
+      </div>
+        <div class="mt-2 flex-shrink-0 align-items-center">
+        <div class="sidebar-search">
+        <div id="quarto-search" class="" title="Search"></div>
+        </div>
+        </div>
+    <div class="sidebar-menu-container"> 
+    <ul class="list-unstyled mt-1">
+        <li class="sidebar-item">
+  <div class="sidebar-item-container"> 
+  <a href="./index.html" class="sidebar-item-text sidebar-link">
+ <span class="menu-text">Introduction</span></a>
+  </div>
+</li>
+        <li class="sidebar-item">
+  <div class="sidebar-item-container"> 
+  <a href="./quickstart.html" class="sidebar-item-text sidebar-link"><span class="chapter-title">Quickstart: Empirical Setup &amp; Core Workflows</span></a>
+  </div>
+</li>
+        <li class="sidebar-item">
+  <div class="sidebar-item-container"> 
+  <a href="./foundations.html" class="sidebar-item-text sidebar-link"><span class="chapter-title">Conceptual Foundations</span></a>
+  </div>
+</li>
+        <li class="sidebar-item">
+  <div class="sidebar-item-container"> 
+  <a href="./worked-example.html" class="sidebar-item-text sidebar-link"><span class="chapter-title">A Worked Analysis from BOLD to a Group Claim</span></a>
+  </div>
+</li>
+        <li class="sidebar-item sidebar-item-section">
+      <div class="sidebar-item-container"> 
+            <button type="button" class="sidebar-item-text sidebar-item-toggle sidebar-link text-start" data-bs-toggle="collapse" data-bs-target="#quarto-sidebar-section-1" aria-controls="quarto-sidebar-section-1" aria-expanded="true">
+ <span class="menu-text" id="quarto-sidebar-section-1-label">The MEDuSA pipeline</span><i class="bi bi-chevron-right" aria-hidden="true"></i></button>
+      </div>
+      <ul id="quarto-sidebar-section-1" aria-labelledby="quarto-sidebar-section-1-label" class="collapse list-unstyled sidebar-section depth1 show">  
+          <li class="sidebar-item">
+  <div class="sidebar-item-container"> 
+  <a href="./medusa_step0_design_bids/medusa_step0_design_bids.html" class="sidebar-item-text sidebar-link"><span class="chapter-title">Step 0: Task Design and BIDS/fMRIPrep Ingestion</span></a>
+  </div>
+</li>
+          <li class="sidebar-item">
+  <div class="sidebar-item-container"> 
+  <a href="./medusa_step1_hrf_noise/medusa_step1_hrf_noise.html" class="sidebar-item-text sidebar-link"><span class="chapter-title">Step 1: Cross-Run HRF and Noise Estimation</span></a>
+  </div>
+</li>
+          <li class="sidebar-item">
+  <div class="sidebar-item-container"> 
+  <a href="./medusa_step2_deconvolution/medusa_step2_deconvolution.html" class="sidebar-item-text sidebar-link"><span class="chapter-title">Step 2: Event-Informed Continuous Deconvolution</span></a>
+  </div>
+</li>
+          <li class="sidebar-item">
+  <div class="sidebar-item-container"> 
+  <a href="./medusa_step3_epochs/medusa_step3_epochs.html" class="sidebar-item-text sidebar-link"><span class="chapter-title">Step 3: Epoch Alignment, De-Mixing, and Uncertainty Propagation</span></a>
+  </div>
+</li>
+          <li class="sidebar-item">
+  <div class="sidebar-item-container"> 
+  <a href="./medusa_step4_parcel_panels/medusa_step4_parcel_panels.html" class="sidebar-item-text sidebar-link"><span class="chapter-title">Step 4: Parcel Aggregation and Analysis Panels</span></a>
+  </div>
+</li>
+          <li class="sidebar-item">
+  <div class="sidebar-item-container"> 
+  <a href="./medusa_step5_group_models/medusa_step5_group_models.html" class="sidebar-item-text sidebar-link"><span class="chapter-title">Step 5: Group and Trajectory Inference</span></a>
+  </div>
+</li>
+          <li class="sidebar-item">
+  <div class="sidebar-item-container"> 
+  <a href="./medusa_step6_connectivity/medusa_step6_connectivity.html" class="sidebar-item-text sidebar-link"><span class="chapter-title">Step 6: Trial-Level Connectivity and PPI</span></a>
+  </div>
+</li>
+          <li class="sidebar-item">
+  <div class="sidebar-item-container"> 
+  <a href="./medusa_qc_gallery/medusa_qc_gallery.html" class="sidebar-item-text sidebar-link"><span class="chapter-title">Visual QC and Troubleshooting Gallery</span></a>
+  </div>
+</li>
+      </ul>
+  </li>
+        <li class="sidebar-item sidebar-item-section">
+      <div class="sidebar-item-container"> 
+            <button type="button" class="sidebar-item-text sidebar-item-toggle sidebar-link text-start" data-bs-toggle="collapse" data-bs-target="#quarto-sidebar-section-2" aria-controls="quarto-sidebar-section-2" aria-expanded="true">
+ <span class="menu-text" id="quarto-sidebar-section-2-label">Spatial and volumetric workflows</span><i class="bi bi-chevron-right" aria-hidden="true"></i></button>
+      </div>
+      <ul id="quarto-sidebar-section-2" aria-labelledby="quarto-sidebar-section-2-label" class="collapse list-unstyled sidebar-section depth1 show">  
+          <li class="sidebar-item">
+  <div class="sidebar-item-container"> 
+  <a href="./medusa_spatial_parcel_pooling/medusa_spatial_parcel_pooling.html" class="sidebar-item-text sidebar-link"><span class="chapter-title">Spatial Graph Pooling: Voxelwise and Parcel-Wise NIfTI Workflows</span></a>
+  </div>
+</li>
+      </ul>
+  </li>
+        <li class="sidebar-item sidebar-item-section">
+      <div class="sidebar-item-container"> 
+            <button type="button" class="sidebar-item-text sidebar-item-toggle sidebar-link text-start" data-bs-toggle="collapse" data-bs-target="#quarto-sidebar-section-3" aria-controls="quarto-sidebar-section-3" aria-expanded="true">
+ <span class="menu-text" id="quarto-sidebar-section-3-label">Methodological deep dives</span><i class="bi bi-chevron-right" aria-hidden="true"></i></button>
+      </div>
+      <ul id="quarto-sidebar-section-3" aria-labelledby="quarto-sidebar-section-3-label" class="collapse list-unstyled sidebar-section depth1 show">  
+          <li class="sidebar-item">
+  <div class="sidebar-item-container"> 
+  <a href="./medusa_step1_hrf_noise/woolrich_review/woolrich_noise_assessment.html" class="sidebar-item-text sidebar-link"><span class="chapter-title">Autocorrelation Prewhitening Under Fast-TR Event Designs</span></a>
+  </div>
+</li>
+          <li class="sidebar-item">
+  <div class="sidebar-item-container"> 
+  <a href="./medusa_standard_errors_mmom.html" class="sidebar-item-text sidebar-link"><span class="chapter-title">Propagating BOLD Noise into Trial Standard Errors</span></a>
+  </div>
+</li>
+          <li class="sidebar-item">
+  <div class="sidebar-item-container"> 
+  <a href="./medusa_multilag_calibration/medusa_multilag_calibration.html" class="sidebar-item-text sidebar-link"><span class="chapter-title">Simultaneous Bands and Familywise Calibration Across Lags</span></a>
+  </div>
+</li>
+          <li class="sidebar-item">
+  <div class="sidebar-item-container"> 
+  <a href="./medusa_connectivity_inference/medusa_connectivity_inference.html" class="sidebar-item-text sidebar-link"><span class="chapter-title">Latent Connectivity Beyond Per-Trial Disattenuation</span></a>
+  </div>
+</li>
+          <li class="sidebar-item">
+  <div class="sidebar-item-container"> 
+  <a href="./evidence.html" class="sidebar-item-text sidebar-link"><span class="chapter-title">What Validation Proves—and Building Study-Specific Checks</span></a>
+  </div>
+</li>
+      </ul>
+  </li>
+        <li class="sidebar-item sidebar-item-section">
+      <div class="sidebar-item-container"> 
+            <button type="button" class="sidebar-item-text sidebar-item-toggle sidebar-link text-start" data-bs-toggle="collapse" data-bs-target="#quarto-sidebar-section-4" aria-controls="quarto-sidebar-section-4" aria-expanded="true">
+ <span class="menu-text" id="quarto-sidebar-section-4-label">Appendices</span><i class="bi bi-chevron-right" aria-hidden="true"></i></button>
+      </div>
+      <ul id="quarto-sidebar-section-4" aria-labelledby="quarto-sidebar-section-4-label" class="collapse list-unstyled sidebar-section depth1 show">  
+          <li class="sidebar-item">
+  <div class="sidebar-item-container"> 
+  <a href="./multiphase_forward_appendix.html" class="sidebar-item-text sidebar-link active"><span class="chapter-title">Multiphase Tasks, Sustained Epochs, and Forward vs.&nbsp;Deconvolved Estimation</span></a>
+  </div>
+</li>
+          <li class="sidebar-item">
+  <div class="sidebar-item-container"> 
+  <a href="./reporting.html" class="sidebar-item-text sidebar-link"><span class="chapter-title">Reporting MEDuSA in Empirical Papers and Reviewer FAQ</span></a>
+  </div>
+</li>
+          <li class="sidebar-item">
+  <div class="sidebar-item-container"> 
+  <a href="./reference.html" class="sidebar-item-text sidebar-link"><span class="chapter-title">Package Architecture, Source Reports, and Reproduction</span></a>
+  </div>
+</li>
+      </ul>
+  </li>
+    </ul>
+    </div>
+</nav>
+<div id="quarto-sidebar-glass" class="quarto-sidebar-collapse-item" data-bs-toggle="collapse" data-bs-target=".quarto-sidebar-collapse-item"></div>
+<!-- margin-sidebar -->
+    <div id="quarto-margin-sidebar" class="sidebar margin-sidebar">
+        <nav id="TOC" role="doc-toc" aria-labelledby="toc-title" class="toc-active">
+    <h2 id="toc-title">Table of contents</h2>
+   
+  <ul>
+  <li><a href="#overview-two-different-questions-cognitive-neuroscientists-ask-of-fmri" id="toc-overview-two-different-questions-cognitive-neuroscientists-ask-of-fmri" class="nav-link active" data-scroll-target="#overview-two-different-questions-cognitive-neuroscientists-ask-of-fmri">Overview: Two Different Questions Cognitive Neuroscientists Ask of fMRI</a></li>
+  <li><a href="#why-multi-phase-tasks-can-trick-condition-mean-hrf-learning-step-1" id="toc-why-multi-phase-tasks-can-trick-condition-mean-hrf-learning-step-1" class="nav-link" data-scroll-target="#why-multi-phase-tasks-can-trick-condition-mean-hrf-learning-step-1">1. Why Multi-Phase Tasks Can Trick Condition-Mean HRF Learning (Step 1)</a>
+  <ul class="collapse">
+  <li><a href="#the-cognitive-neuroscience-intuition" id="toc-the-cognitive-neuroscience-intuition" class="nav-link" data-scroll-target="#the-cognitive-neuroscience-intuition">The cognitive neuroscience intuition</a></li>
+  <li><a href="#what-medusa-now-does-in-step-1" id="toc-what-medusa-now-does-in-step-1" class="nav-link" data-scroll-target="#what-medusa-now-does-in-step-1">What MEDuSA now does in Step 1</a></li>
+  </ul></li>
+  <li><a href="#why-deconvolution-rounds-boxcar-cornersand-how-forward-mode-fixes-it-step-3" id="toc-why-deconvolution-rounds-boxcar-cornersand-how-forward-mode-fixes-it-step-3" class="nav-link" data-scroll-target="#why-deconvolution-rounds-boxcar-cornersand-how-forward-mode-fixes-it-step-3">2. Why Deconvolution Rounds Boxcar Corners—and How Forward Mode Fixes It (Step 3)</a>
+  <ul class="collapse">
+  <li><a href="#an-optical-lens-analogy-temporal-microscope-vs.-known-template-fit" id="toc-an-optical-lens-analogy-temporal-microscope-vs.-known-template-fit" class="nav-link" data-scroll-target="#an-optical-lens-analogy-temporal-microscope-vs.-known-template-fit">An optical lens analogy: temporal microscope vs.&nbsp;known-template fit</a></li>
+  <li><a href="#what-estimation-auto-forward-does-under-the-hood" id="toc-what-estimation-auto-forward-does-under-the-hood" class="nav-link" data-scroll-target="#what-estimation-auto-forward-does-under-the-hood">What <code>estimation = "auto"</code> / <code>"forward"</code> does under the hood</a></li>
+  </ul></li>
+  <li><a href="#diagnosing-cuefeedback-collinearity-with-identifiability_ratio" id="toc-diagnosing-cuefeedback-collinearity-with-identifiability_ratio" class="nav-link" data-scroll-target="#diagnosing-cuefeedback-collinearity-with-identifiability_ratio">3. Diagnosing Cue–Feedback Collinearity with <code>identifiability_ratio</code></a></li>
+  <li><a href="#empirical-improvements-on-multi-phase-cognitive-benchmarks" id="toc-empirical-improvements-on-multi-phase-cognitive-benchmarks" class="nav-link" data-scroll-target="#empirical-improvements-on-multi-phase-cognitive-benchmarks">4. Empirical Improvements on Multi-Phase Cognitive Benchmarks</a></li>
+  <li><a href="#practical-recipes-which-arguments-should-you-pass" id="toc-practical-recipes-which-arguments-should-you-pass" class="nav-link" data-scroll-target="#practical-recipes-which-arguments-should-you-pass">5. Practical Recipes: Which Arguments Should You Pass?</a>
+  <ul class="collapse">
+  <li><a href="#copy-paste-example-multi-phase-working-memory-encode---delay---probe" id="toc-copy-paste-example-multi-phase-working-memory-encode---delay---probe" class="nav-link" data-scroll-target="#copy-paste-example-multi-phase-working-memory-encode---delay---probe">Copy-Paste Example: Multi-Phase Working Memory (<code>encode -&gt; delay -&gt; probe</code>)</a></li>
+  </ul></li>
+  </ul>
+</nav>
+    </div>
+<!-- main -->
+<main class="content" id="quarto-document-content" tabindex="-1">
+
+<header id="title-block-header" class="quarto-title-block default"><nav class="quarto-page-breadcrumbs quarto-title-breadcrumbs d-none d-lg-block" aria-label="Breadcrumbs"><ol class="breadcrumb"><li class="breadcrumb-item"><a href="./multiphase_forward_appendix.html">Appendices</a></li><li class="breadcrumb-item"><a href="./multiphase_forward_appendix.html"><span class="chapter-title">Multiphase Tasks, Sustained Epochs, and Forward vs.&nbsp;Deconvolved Estimation</span></a></li></ol></nav>
+<div class="quarto-title">
+<h1 class="title">Appendix A — Multiphase Tasks, Sustained Epochs, and Forward vs.&nbsp;Deconvolved Estimation</h1>
+<p class="subtitle lead">Why cognitive task structure matters—and how MEDuSA handles working-memory delays, choice RTs, and peri-event trajectories in one pipeline</p>
+</div>
+
+
+
+<div class="quarto-title-meta">
+
+    
+  
+    
+  </div>
+  
+
+
+</header>
+
+
+<section id="overview-two-different-questions-cognitive-neuroscientists-ask-of-fmri" class="level2">
+<h2 class="anchored" data-anchor-id="overview-two-different-questions-cognitive-neuroscientists-ask-of-fmri">Overview: Two Different Questions Cognitive Neuroscientists Ask of fMRI</h2>
+<p>Most modern cognitive and computational neuroscience tasks unfold across <strong>multiple rapid phases within every trial</strong>:</p>
+<ul>
+<li><strong>Working memory (<code>encode</code> <span class="math inline">\(\to\)</span> <code>delay</code> <span class="math inline">\(\to\)</span> <code>probe</code>):</strong> Participants view an array of 2–6 items (<code>0.8 s</code>), maintain them across a variable delay (<code>2.2–6.0 s</code>), and press a button during a recognition <code>probe</code> whose reaction time (<code>RT</code>) increases on harder trials.</li>
+<li><strong>Value-based decision making (<code>choice</code> <span class="math inline">\(\to\)</span> <code>feedback</code>):</strong> Participants deliberate between options over a variable <code>RT</code> (<code>0.4–2.4 s</code>) and then observe a reward outcome (<code>feedback</code>) evoking a phasic reward prediction error (<code>RPE</code>) and potential post-outcome replay during the inter-trial interval (<code>ITI</code>).</li>
+<li><strong>Incentive anticipation (<code>cue</code> <span class="math inline">\(\to\)</span> <code>outcome</code>):</strong> A predictive <code>cue</code> signals expected value a couple of seconds before <code>outcome</code> delivery.</li>
+</ul>
+<p>Across these paradigms, researchers typically ask two fundamentally different kinds of neural questions:</p>
+<ol type="1">
+<li><strong>Unknown waveform / trajectory questions:</strong> <em>“How does the neural response evolve second-by-second around feedback? Is there an early phasic burst followed by a regulatory dip or late ITI replay?”</em> Here we do <strong>not</strong> want to force a rigid boxcar shape onto the brain—continuous deconvolution across peri-event <code>lags</code> (<code>seq(-2, 6, by = 1)</code>) is essential.</li>
+<li><strong>Known-epoch / sustained amplitude questions:</strong> <em>“During the exact <code>delay</code> interval <code>[onset_delay, onset_probe]</code>—whose start and end timestamps we know on every trial—did sustained prefrontal activity scale with memory load, or did choice-period vmPFC activity scale with chosen value per unit time?”</em></li>
+</ol>
+<div class="callout callout-style-default callout-tip callout-titled">
+<div class="callout-header d-flex align-content-center">
+<div class="callout-icon-container">
+<i class="callout-icon"></i>
+</div>
+<div class="callout-title-container flex-fill">
+<span class="screen-reader-only">Tip</span>One Pipeline, Zero Extra Functions to Learn
+</div>
+</div>
+<div class="callout-body-container callout-body">
+<p>You <strong>do not</strong> need separate functions or pipelines for these two questions. Using the standard <code>estimate_crossrun_hrf()</code> <span class="math inline">\(\to\)</span> <code>deconvolve_crossrun_hrf()</code> <span class="math inline">\(\to\)</span> <code>decon_epoch_regression()</code> workflow:</p>
+<ul>
+<li>Setting <strong><code>amplitude_model = "auto"</code></strong> in Step 1 protects regional HRF learning in multi-phase tasks without requiring behavioral covariates.</li>
+<li>Leaving <strong><code>estimation = "auto"</code></strong> (the default) in Step 3 automatically uses <strong>continuous deconvolved readouts</strong> (<code>"deconvolved"</code>) whenever you request multi-lag peri-event trajectories, and switches automatically to a <strong>direct multiphase forward BOLD-space solver</strong> (<code>"forward"</code>) whenever you model a single sustained/variable-duration epoch (<code>source_model = "duration"</code>, <code>lags = 0</code>)—using the exact same learned regional HRFs, censoring masks, <span class="math inline">\(\text{AR}(p)\)</span> prewhitening, and parcel precision weights, and returning the identical <code>$panel</code> and <code>$coefficients</code> structure for Steps 5 and 6.</li>
+</ul>
+</div>
+</div>
+<p>The sections below explain <strong>why</strong> three subtle traps arise when analyzing multi-phase cognitive paradigms—and <strong>what</strong> MEDuSA does under the hood to solve them, using intuitive examples aimed at cognitive neuroscientists rather than purely matrix algebra.</p>
+<hr>
+</section>
+<section id="why-multi-phase-tasks-can-trick-condition-mean-hrf-learning-step-1" class="level2">
+<h2 class="anchored" data-anchor-id="why-multi-phase-tasks-can-trick-condition-mean-hrf-learning-step-1">1. Why Multi-Phase Tasks Can Trick Condition-Mean HRF Learning (Step 1)</h2>
+<section id="the-cognitive-neuroscience-intuition" class="level3">
+<h3 class="anchored" data-anchor-id="the-cognitive-neuroscience-intuition">The cognitive neuroscience intuition</h3>
+<p>Before MEDuSA estimates trial amplitudes on Run 1, <strong>Step 1 (<code>estimate_crossrun_hrf()</code>)</strong> learns each parcel’s hemodynamic response function (HRF) out of sample from Runs 2..<span class="math inline">\(R\)</span>. A natural default is to score candidate HRFs (peaking from <code>2.5 s</code> to <code>8.5 s</code>) using <strong>condition-mean regressors</strong>—one average regressor for <code>encode</code>, one for <code>delay</code>, and one for <code>probe</code>.</p>
+<p>Now picture dorsolateral prefrontal cortex (<code>dlPFC</code>) or intraparietal sulcus (<code>IPS</code>) during a working-memory task:</p>
+<ol type="1">
+<li><strong>Modest average delay, large trial-by-trial load swings:</strong> On a 2-item trial, <code>dlPFC</code> barely fires above baseline; on a 6-item trial, it fires strongly across the entire <code>delay</code>. A pure condition-mean regressor treats all 28 delays as identical, leaving all of the <code>2-item vs. 6-item</code> neural signal in the residual!</li>
+<li><strong>Contiguous phases and load-coupled reaction times:</strong> Because <code>encode</code> (<code>0.8 s</code>), <code>delay</code> (<code>2.2–6.0 s</code>), and <code>probe</code> (<code>RT</code>) sit back-to-back with <strong>zero-second gaps</strong>, their BOLD waves overlap heavily. Worse yet, participants respond more slowly on 6-item trials (<code>probe</code> <code>RT</code> correlates positively with memory load). When <code>delay</code> modulation is left unmodeled, a condition-mean scorer tries to explain the extra late BOLD energy on high-load trials by <strong>distorting the HRF shape</strong>, shifting estimated HRF peaks more than a full second too early (e.g., <code>4.7–5.1 s</code> instead of the true <code>5.6–6.2 s</code> vascular peak).</li>
+</ol>
+<p>Previously, <code>amplitude_model = "auto"</code> only switched from <code>"condition"</code> to trial-aware fractional ridge (<code>"trial_ridge"</code>) when a region had <em>zero</em> condition-mean response (such as a pure signed-RPE striatal region whose positive and negative prediction errors average to zero). Because <code>dlPFC</code> and <code>IPS</code> have <em>nonzero</em> average <code>encode</code>/<code>delay</code>/<code>probe</code> activity (<span class="math inline">\(p &lt; 0.05\)</span>), they stayed locked in <code>"condition"</code> mode—biasing their HRFs before Step 2 or Step 3 even began!</p>
+</section>
+<section id="what-medusa-now-does-in-step-1" class="level3">
+<h3 class="anchored" data-anchor-id="what-medusa-now-does-in-step-1">What MEDuSA now does in Step 1</h3>
+<ol type="1">
+<li><strong>Mixed mean-plus-modulated auto-rescue (<code>amplitude_model = "auto"</code>):</strong> Step 1 still scores fast condition-mean models first, keeping crisp condition-mean HRFs in regions whose activity is genuinely uniform across trials. However, <code>"auto"</code> now compares out-of-sample cross-validated variance explained (<span class="math inline">\(R^2\)</span>) between <code>"condition"</code> and Empirical-Bayes fractional-ridge trial deviations (<code>"trial_ridge"</code>). Whenever allowing regularized trial-to-trial amplitude variation produces a clear, statistically supported jump in out-of-sample <span class="math inline">\(R^2\)</span> (both an absolute gain <span class="math inline">\(\ge 0.020\)</span> and a <span class="math inline">\(\ge 12\%\)</span> relative gain over <code>"condition"</code> at the parcel level), Step 1 upgrades that parcel to <code>"trial_ridge"</code> automatically—recovering accurate <code>6.2 s</code> prefrontal and parietal HRFs while keeping Step 1 <strong>100% covariate-agnostic</strong>.</li>
+<li><strong>Optional explicit modulators (<code>hrf_modulators = "auto"</code> or <code>~ ...</code>):</strong> If your <code>events</code> table already contains known parametric columns (such as <code>load_c</code> or <code>rpe</code>) and your analysis plan conditions on them during Step 1, you can also pass <code>hrf_modulators = "auto"</code> (which discovers numeric within-condition modulator columns automatically while ignoring structural BIDS columns like <code>onset</code>, <code>duration</code>, <code>trial</code>, and <code>response_time</code>) or a formula (<code>hrf_modulators = ~ load_c + rpe</code>).</li>
+</ol>
+<hr>
+</section>
+</section>
+<section id="why-deconvolution-rounds-boxcar-cornersand-how-forward-mode-fixes-it-step-3" class="level2">
+<h2 class="anchored" data-anchor-id="why-deconvolution-rounds-boxcar-cornersand-how-forward-mode-fixes-it-step-3">2. Why Deconvolution Rounds Boxcar Corners—and How Forward Mode Fixes It (Step 3)</h2>
+<section id="an-optical-lens-analogy-temporal-microscope-vs.-known-template-fit" class="level3">
+<h3 class="anchored" data-anchor-id="an-optical-lens-analogy-temporal-microscope-vs.-known-template-fit">An optical lens analogy: temporal microscope vs.&nbsp;known-template fit</h3>
+<p>In <strong>Step 2 (<code>deconvolve_crossrun_hrf()</code>)</strong>, MEDuSA solves an ill-posed inverse problem: recovering fast neural activity from slow, noisy BOLD measurements. Because the HRF acts as a strong low-pass filter, unregularized inversion would wildly amplify high-frequency thermal and physiological noise. Step 2 prevents this with a <strong>Sobolev roughness penalty</strong> that gently penalizes sharp jumps and high curvature.</p>
+<p>Think of Step 2 deconvolution as viewing neural activity through a <strong>smooth, anti-ringing temporal lens</strong>:</p>
+<ul>
+<li><strong>When neural timing is unknown (multi-lag trajectories):</strong> If you want to discover <em>when</em> a signal peaks, test an early-vs.-late contrast, or detect post-feedback replay at <code>+3 s</code> in the ITI, this smooth lens (paired with Step 5’s group-level spectral deblurring in <code>medusa_multilag_infer()</code>) is ideal—it reconstructs the full peri-event trajectory on neural time without guessing its shape in advance.</li>
+<li><strong>When the neural epoch is a sustained boxcar of known duration (<code>source_model = "duration"</code> at <code>lags = 0</code>):</strong> Suppose <code>dlPFC</code> maintains a steady firing rate from <code>t = 0.8 s</code> (<code>delay</code> onset) to <code>t = 5.4 s</code> (<code>probe</code> onset), dropping back down as soon as the probe appears. Because a true boxcar has instantaneous step edges at <code>0.8 s</code> and <code>5.4 s</code>, passing it through Step 2’s smoothness penalty <strong>rounds off the boxcar’s shoulders</strong> and smears part of the delay plateau outward into the immediately adjacent <code>encode</code> and <code>probe</code> epochs. Even with Step 3 duration gain calibration, reading out that smoothed curve across variable <code>2.2–6.0 s</code> delays amid contiguous flanking phases leaves ~30–40% slope attenuation compared to fitting the convolved boxcar directly in BOLD space.</li>
+</ul>
+<pre class="mermaid"><code>flowchart LR
+  S1["Step 1: Cross-Run HRF &amp; AR(p) Noise&lt;br/&gt;(amplitude_model = 'auto')"] --&gt; Q{"Scientific target in Step 3&lt;br/&gt;decon_epoch_regression(..., estimation = 'auto')"}
+  Q --&gt;|"Multi-lag peri-event trajectory&lt;br/&gt;(lags = seq(-2, 6), unknown shape)"| DEC["'deconvolved' mode:&lt;br/&gt;Continuous Step 2 Sobolev inverse&lt;br/&gt;+ kernel readout &amp; (T, O) de-mixing"]
+  Q --&gt;|"Sustained / RT epoch at lags = 0&lt;br/&gt;(source_model = 'duration')"| FWD["'forward' mode:&lt;br/&gt;Direct prewhitened BOLD-space boxcar&lt;br/&gt;+ dual flanking basis &amp; Woodbury GLS"]
+  DEC --&gt; OUT["Identical Output Contract:&lt;br/&gt;$panel (mixed_by / connectivity)&lt;br/&gt;+ $coefficients (identifiability_ratio)"]
+  FWD --&gt; OUT</code></pre>
+</section>
+<section id="what-estimation-auto-forward-does-under-the-hood" class="level3">
+<h3 class="anchored" data-anchor-id="what-estimation-auto-forward-does-under-the-hood">What <code>estimation = "auto"</code> / <code>"forward"</code> does under the hood</h3>
+<p>When <code>decon_epoch_regression()</code> resolves <code>estimation</code> to <code>"forward"</code> (automatically for <code>source_model = "duration"</code> at <code>lags = 0</code>, or whenever you explicitly request <code>estimation = "forward"</code>), it uses the cached run BOLD observations stored inside <code>decon</code> (or <code>bold</code> if passed directly alongside <code>hrf_fit</code>) to operate <strong>directly in prewhitened BOLD space</strong> while preserving every MEDuSA advantage:</p>
+<ol type="1">
+<li><strong>Exact regional HRF, scrubbing, and parcel precision alignment:</strong> Each target trial’s exact boxcar <code>[onset_i, onset_i + d_i]</code> (scaled as firing <code>"rate"</code> or <code>"integral"</code>) is convolved directly with Step 1’s out-of-sample regional HRF <span class="math inline">\(\hat{h}_u^{(-r)}\)</span>, prewhitened with the stratum’s exact gap-aware <span class="math inline">\(\text{AR}(p)\)</span> and Woodbury <code>rwls</code> glitch weights, and aggregated across voxels using MEDuSA’s cross-run inverse-variance parcel precision weights.</li>
+<li><strong>Dual Impulse + RT-Boxcar Protection on Flanking Phases:</strong> Here is a classic cognitive-neuroscience trap (related to Grinband et al., 2008; Mumford et al., 2024). Suppose your BIDS <code>events.tsv</code> records reaction times in <code>duration</code> for <code>probe</code> (or <code>choice</code>). In primary motor cortex, neural activity genuinely scales with <code>RT</code> (<code>boxcar</code>). But in <code>dlPFC</code> (when <code>delay</code> is your target) or ventral striatum (when <code>feedback</code> is your target), the flanking <code>probe</code> or <code>choice</code> response may be a <strong>brief onset impulse</strong> that does <em>not</em> scale with <code>RT</code>! If you model flanking <code>probe</code> events only with an <code>RT</code>-scaled boxcar, long-<code>RT</code> high-load trials over-subtract <code>probe</code> activity from the end of the <code>delay</code> period, biasing your <code>delay</code> load slope downward. Conversely, if you model <code>probe</code> only as an impulse, motor cortex suffers massive <code>RT</code> confounding. In <code>"forward"</code> mode, whenever any non-target condition has variable trial durations, MEDuSA automatically includes <strong>both</strong> its condition-mean <code>RT</code> boxcar <em>and</em> its condition-mean <code>0 s</code> onset impulse in the nuisance projection—costing just <strong>one extra degree of freedom per run</strong> while remaining unbiased whether a region’s flanking response is a pure onset transient, a sustained <code>RT</code> boxcar, or a mixture of both!</li>
+<li><strong>Separating Single-Trial Panel Readouts from Direct Woodbury GLS Slopes:</strong> Why not simply fit one giant unregularized regression with a separate column for every <code>encode</code>, <code>delay</code>, and <code>probe</code> trial (<code>3 × 28 = 84</code> columns per run)? Because <code>encode</code>, <code>delay</code>, and <code>probe</code> occur <code>0 s</code> apart on every trial, inverting 84 contiguous single-trial columns simultaneously explodes single-trial noise 6-fold—destroying individual-difference metrics like nonlinear working-memory capacity plateaus (<span class="math inline">\(K_s\)</span>). Instead, MEDuSA separates the two statistical roles cleanly:
+<ul>
+<li><strong>For <code>$panel</code> (<code>decon_demixed</code>, <code>se_demixed</code>, <code>decon_eb</code>, <code>precision_weight</code>):</strong> Projects out scanner confounds and dual flanking condition means, applies a gated random-effect downweighting (<span class="math inline">\(\hat{\tau}_O^2\)</span>) when flanking phases exhibit genuine trial-by-trial variance (<code>other_event_model = "auto"</code>), and extracts target trials via a Neumann-refined, unit-self-gain ridge operator <span class="math inline">\(B_{r,0}\)</span>. Because <span class="math inline">\(B_{r,0}\)</span> is an exact linear operator on BOLD observations, <code>se_demixed</code>, ZCA trial decorrelation, Graph-EB <span class="math inline">\(\hat{\tau}_{\text{bio}}^2\)</span>, and Adaptive-POET cross-parcel error covariances propagate seamlessly into <code>mixed_by()</code> and <code>decon_connectivity_repair()</code>.</li>
+<li><strong>For <code>$coefficients</code> (<code>beta_gls</code>, <code>se_gls</code>, <code>beta_corrected</code>):</strong> Evaluates the <strong>unpenalized multiphase forward Generalized Least Squares (GLS)</strong> slope directly across runs in BOLD space, weighting observations by the exact Woodbury marginal covariance <span class="math inline">\(V_{\text{lat},r} = \hat{\sigma}_r^2 I + \hat{\tau}_T^2 \tilde{G}_T \tilde{G}_T^\top + \hat{\tau}_O^2 \tilde{G}_O \tilde{G}_O^\top\)</span> so both measurement noise and biological trial-to-trial variance are accounted for without any ridge attenuation on your scientific slope!</li>
+</ul></li>
+</ol>
+<hr>
+</section>
+</section>
+<section id="diagnosing-cuefeedback-collinearity-with-identifiability_ratio" class="level2">
+<h2 class="anchored" data-anchor-id="diagnosing-cuefeedback-collinearity-with-identifiability_ratio">3. Diagnosing Cue–Feedback Collinearity with <code>identifiability_ratio</code></h2>
+<p>No statistical estimator—whether GLM, FIR, LSS, or MEDuSA—can separate two neural events whose BOLD predictors are nearly identical. For example, if a predictive <code>cue</code> precedes <code>feedback</code> by a <strong>fixed <code>1.2 s</code> interval</strong> on every trial with no temporal jitter and no catch trials, a neural modulation at <code>cue</code> (such as expected value) produces almost the exact same delayed BOLD wave as a modulation at <code>feedback</code>!</p>
+<p>Rather than silently reporting an overconfident <span class="math inline">\(p\)</span>-value when adjacent phases are collinear, <code>decon_epoch_regression()</code> now reports <strong><code>identifiability_ratio</code></strong> (<span class="math inline">\(\kappa_j \in [0, 1]\)</span>) in every row of <code>$coefficients</code> (and <code>mean_identifiability_ratio</code> in <code>$summary</code>):</p>
+<ul>
+<li><strong>What <code>identifiability_ratio</code> measures:</strong> For each predictor term <span class="math inline">\(x_j\)</span>, <span class="math inline">\(\kappa_j\)</span> is the fraction of centered target-phase BOLD Fisher information that <strong>survives after projecting out scanner confounds, flanking condition means, and any trial-paired adjacent task phase within <span class="math inline">\(8\text{ s}\)</span> carrying the same trial covariate</strong> (equivalent to <span class="math inline">\(1 / \text{VIF}_j = 1 - R^2_{\text{target} \sim \text{flank}}\)</span> in prewhitened BOLD space).</li>
+<li><strong>How to interpret it in practice:</strong>
+<ul>
+<li><strong><code>identifiability_ratio &gt;= 0.25</code> (Well-identified):</strong> Temporal jitter or duration variability (such as a <code>2.2–6.0 s</code> working-memory delay or jittered <code>choice -&gt; feedback</code> intervals) provides solid leverage to separate the target phase from its neighbors.</li>
+<li><strong><code>identifiability_ratio &lt; 0.20</code> (Weak phase identifiability — interpret with caution):</strong> More than 80% of the predictor’s BOLD variance is shared with an immediately adjacent phase (such as a fixed-ISI <code>1.2–1.8 s</code> <code>cue -&gt; feedback</code> schedule). A significant slope confirms task-related modulation within the <code>cue–feedback</code> complex, but attributing that modulation <em>exclusively</em> to <code>feedback</code> rather than <code>cue</code> requires either experimental jitter/catch trials (see <a href="./medusa_step0_design_bids/medusa_step0_design_bids.html">Step 0 Design Benchmarks</a>) or explicitly modeling distinct <code>cue</code> and <code>feedback</code> predictors.</li>
+</ul></li>
+</ul>
+<hr>
+</section>
+<section id="empirical-improvements-on-multi-phase-cognitive-benchmarks" class="level2">
+<h2 class="anchored" data-anchor-id="empirical-improvements-on-multi-phase-cognitive-benchmarks">4. Empirical Improvements on Multi-Phase Cognitive Benchmarks</h2>
+<p>Across paired 80-participant multi-run cohorts from the MEDuSA paper validation suite (<strong>Study 4B</strong> working-memory <code>encode -&gt; variable delay -&gt; RT probe</code>, <strong>Study 4A</strong> reinforcement-learning bandit <code>variable-RT choice -&gt; feedback</code>, and <strong>Study 1B</strong> fast-HRF &amp; partial-volume boundary benchmarks), enabling the unified Step 1 <code>amplitude_model = "auto"</code> and Step 3 <code>estimation = "auto"</code> defaults—with <strong>zero changes to user calling code</strong>—eliminated sustained-amplitude attenuation while preserving all single-trial and parcel-precision strengths:</p>
+<table class="caption-top table">
+<thead>
+<tr class="header">
+<th style="text-align: left;">Paradigm &amp; Scientific Estimand</th>
+<th style="text-align: right;">Ground Truth</th>
+<th style="text-align: right;">Previous Deconvolved MEDuSA</th>
+<th style="text-align: right;">Upgraded MEDuSA (<code>estimation = "auto"</code>)</th>
+<th style="text-align: right;">Canonical Multiphase GLM</th>
+<th style="text-align: left;">What Changed Under the Hood</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td style="text-align: left;"><strong>WM Sustained Delay Load (<code>dlPFC</code>)</strong></td>
+<td style="text-align: right;"><code>0.200</code></td>
+<td style="text-align: right;"><code>0.146</code> <em>(RMSE <code>0.055</code>, 0% cov.)</em></td>
+<td style="text-align: right;"><strong><code>0.177</code> <em>(default)</em> / <code>0.189</code> <em>(<code>hrf_modulators = "auto"</code>)</em> <em>(RMSE <code>0.012–0.023</code>)</em></strong></td>
+<td style="text-align: right;"><code>0.195</code> <em>(RMSE <code>0.007</code>)</em></td>
+<td style="text-align: left;">Step 1 <code>"auto"</code> / <code>"auto"</code> modulators rescue <code>6.2 s</code> HRF + Step 3 <code>"forward"</code> BOLD boxcar &amp; dual <code>probe</code> basis cut sustained-slope RMSE by 58–78%.</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;"><strong>WM Encoding Load (<code>Visual</code>, <code>4.8 s</code> HRF)</strong></td>
+<td style="text-align: right;"><code>0.200</code></td>
+<td style="text-align: right;"><code>0.216</code> <em>(RMSE <code>0.019</code>)</em></td>
+<td style="text-align: right;"><strong><code>0.209</code> <em>(RMSE <code>0.010</code>, 100% cov.)</em></strong></td>
+<td style="text-align: right;"><code>0.251</code> <em>(RMSE <code>0.052</code>, 0% cov.)</em></td>
+<td style="text-align: left;">Learned <code>4.8 s</code> regional HRF + direct <code>0.8 s</code> forward boxcar + dual <code>probe</code> basis beat canonical <code>6.0 s</code> multiphase GLM by &gt;5x in RMSE.</td>
+</tr>
+<tr class="odd">
+<td style="text-align: left;"><strong>WM Probe Motor <code>RT</code> Null</strong></td>
+<td style="text-align: right;"><code>0.000</code></td>
+<td style="text-align: right;"><code>0.004</code> <em>(RMSE <code>0.009</code>)</em></td>
+<td style="text-align: right;"><strong><code>-0.007</code> <em>(RMSE <code>0.009</code>)</em></strong></td>
+<td style="text-align: right;"><code>-0.018</code> <em>(RMSE <code>0.020</code>)</em></td>
+<td style="text-align: left;">Duration-matched <code>"rate"</code> parameterization keeps load-correlated motor <code>RT</code> unbiased near <code>0.000</code>.</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;"><strong>Individual WM Capacity Plateau (<span class="math inline">\(K_s\)</span>)</strong></td>
+<td style="text-align: right;"><span class="math inline">\(r\)</span> with true <span class="math inline">\(K_s\)</span></td>
+<td style="text-align: right;"><span class="math inline">\(r = 0.523\)</span> <em>(<code>0.566</code> EB)</em></td>
+<td style="text-align: right;"><strong><span class="math inline">\(r = 0.607\)</span> <em>(default)</em> / <span class="math inline">\(r = 0.641\)</span> <em>(<code>hrf_modulators = "auto"</code>)</em> </strong></td>
+<td style="text-align: right;"><em>N/A (no trial panel)</em></td>
+<td style="text-align: left;">Upgraded Step 1 <code>IPS</code> HRF + clean forward single-trial operator sharpen subject capacity estimation toward single-trial LSS (<span class="math inline">\(r = 0.654\)</span>) while preserving unbiased population slopes.</td>
+</tr>
+<tr class="odd">
+<td style="text-align: left;"><strong>RL Choice Chosen Value (<code>vmPFC</code>)</strong></td>
+<td style="text-align: right;"><code>0.550</code></td>
+<td style="text-align: right;"><code>0.414</code> <em>(RMSE <code>0.187</code>)</em></td>
+<td style="text-align: right;"><strong><code>0.473–0.486</code> <em>(RMSE <code>0.096</code>, 100% cov.)</em></strong></td>
+<td style="text-align: right;"><code>0.580</code> <em>(RMSE <code>0.105</code>)</em></td>
+<td style="text-align: left;">Combines learned regional HRF (<code>5.6 s</code>) with direct variable-<code>RT</code> forward Woodbury GLS, halving RMSE and edging out canonical duration GLM.</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;"><strong>Partial-Volume Parcel Boundary (<code>Study 1B</code>)</strong></td>
+<td style="text-align: right;"><code>0.550</code></td>
+<td style="text-align: right;"><code>0.540</code> <em>(RMSE <code>0.028</code>)</em></td>
+<td style="text-align: right;"><strong><code>0.549</code> <em>(RMSE <code>0.017</code>, 100% cov.)</em></strong></td>
+<td style="text-align: right;"><code>0.410</code> <em>(RMSE <code>0.142</code>, 0% cov.)</em></td>
+<td style="text-align: left;">Preserves MEDuSA’s cross-run inverse-variance parcel precision weights across noisy rim voxels alongside <code>"auto"</code> routing.</td>
+</tr>
+</tbody>
+</table>
+<hr>
+</section>
+<section id="practical-recipes-which-arguments-should-you-pass" class="level2">
+<h2 class="anchored" data-anchor-id="practical-recipes-which-arguments-should-you-pass">5. Practical Recipes: Which Arguments Should You Pass?</h2>
+<p>In everyday usage, <strong>the defaults handle the routing for you</strong>:</p>
+<table class="caption-top table">
+<thead>
+<tr class="header">
+<th style="text-align: left;">Your Cognitive Neuroscience Goal</th>
+<th style="text-align: left;"><code>lags</code></th>
+<th style="text-align: left;"><code>source_model</code></th>
+<th style="text-align: left;"><code>estimation</code> (default <code>"auto"</code>)</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td style="text-align: left;"><strong>Discover peri-event time course, early vs.&nbsp;late contrasts, or ITI replay</strong></td>
+<td style="text-align: left;"><code>seq(-2, 6, by = 1)</code></td>
+<td style="text-align: left;"><code>"impulse"</code> (or <code>"duration"</code>)</td>
+<td style="text-align: left;">Resolves to <strong><code>"deconvolved"</code></strong> <span class="math inline">\(\to\)</span> pass to <code>medusa_multilag_infer()</code></td>
+</tr>
+<tr class="even">
+<td style="text-align: left;"><strong>Test sustained maintenance or variable-RT deliberation amplitude</strong></td>
+<td style="text-align: left;"><code>0</code></td>
+<td style="text-align: left;"><code>"duration"</code> (+ <code>trial_durations</code>)</td>
+<td style="text-align: left;">Resolves to <strong><code>"forward"</code></strong> automatically</td>
+</tr>
+<tr class="odd">
+<td style="text-align: left;"><strong>Fit a direct BOLD-space amplitude model for brief phasic events at <code>lags = 0</code></strong></td>
+<td style="text-align: left;"><code>0</code></td>
+<td style="text-align: left;"><code>"impulse"</code></td>
+<td style="text-align: left;">Pass <strong><code>estimation = "forward"</code></strong> explicitly (or keep <code>"auto"</code> for deconvolved)</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;"><strong>Extract single-trial panels for <code>mixed_by()</code> or <code>decon_connectivity_repair()</code></strong></td>
+<td style="text-align: left;"><code>0</code> or grid</td>
+<td style="text-align: left;"><code>"impulse"</code> or <code>"duration"</code></td>
+<td style="text-align: left;">Works identically in <strong>both</strong> <code>"forward"</code> and <code>"deconvolved"</code> modes!</td>
+</tr>
+</tbody>
+</table>
+<section id="copy-paste-example-multi-phase-working-memory-encode---delay---probe" class="level3">
+<h3 class="anchored" data-anchor-id="copy-paste-example-multi-phase-working-memory-encode---delay---probe">Copy-Paste Example: Multi-Phase Working Memory (<code>encode -&gt; delay -&gt; probe</code>)</h3>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb2"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="fu">library</span>(medusa)</span>
+<span id="cb2-2"><a href="#cb2-2" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb2-3"><a href="#cb2-3" aria-hidden="true" tabindex="-1"></a><span class="co"># 1. Shared Step 1-2 participant spine (run ONCE per participant; completely covariate-agnostic!)</span></span>
+<span id="cb2-4"><a href="#cb2-4" aria-hidden="true" tabindex="-1"></a>hrf_fit <span class="ot">&lt;-</span> <span class="fu">estimate_crossrun_hrf</span>(</span>
+<span id="cb2-5"><a href="#cb2-5" aria-hidden="true" tabindex="-1"></a>  <span class="at">bold            =</span> sub_obj,</span>
+<span id="cb2-6"><a href="#cb2-6" aria-hidden="true" tabindex="-1"></a>  <span class="at">events          =</span> sub_obj<span class="sc">$</span>events,        <span class="co"># contains encode, delay, and probe rows</span></span>
+<span id="cb2-7"><a href="#cb2-7" aria-hidden="true" tabindex="-1"></a>  <span class="at">kernel_grid     =</span> <span class="fu">hrf_library</span>(<span class="at">tr =</span> sub_obj<span class="sc">$</span>tr, <span class="at">preset =</span> <span class="st">"medusa"</span>),</span>
+<span id="cb2-8"><a href="#cb2-8" aria-hidden="true" tabindex="-1"></a>  <span class="at">pooling         =</span> <span class="st">"graph"</span>,</span>
+<span id="cb2-9"><a href="#cb2-9" aria-hidden="true" tabindex="-1"></a>  <span class="at">parcel_boundary =</span> <span class="st">"soft"</span>,</span>
+<span id="cb2-10"><a href="#cb2-10" aria-hidden="true" tabindex="-1"></a>  <span class="at">amplitude_model =</span> <span class="st">"auto"</span>,                <span class="co"># rescues dlPFC/IPS HRFs even without covariates!</span></span>
+<span id="cb2-11"><a href="#cb2-11" aria-hidden="true" tabindex="-1"></a>  <span class="at">selection_mode  =</span> <span class="st">"soft_average"</span>,</span>
+<span id="cb2-12"><a href="#cb2-12" aria-hidden="true" tabindex="-1"></a>  <span class="at">noise_pcs       =</span> <span class="st">"auto"</span></span>
+<span id="cb2-13"><a href="#cb2-13" aria-hidden="true" tabindex="-1"></a>)</span>
+<span id="cb2-14"><a href="#cb2-14" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb2-15"><a href="#cb2-15" aria-hidden="true" tabindex="-1"></a>decon <span class="ot">&lt;-</span> <span class="fu">deconvolve_crossrun_hrf</span>(</span>
+<span id="cb2-16"><a href="#cb2-16" aria-hidden="true" tabindex="-1"></a>  <span class="at">bold        =</span> sub_obj,</span>
+<span id="cb2-17"><a href="#cb2-17" aria-hidden="true" tabindex="-1"></a>  <span class="at">hrf_fit     =</span> hrf_fit,</span>
+<span id="cb2-18"><a href="#cb2-18" aria-hidden="true" tabindex="-1"></a>  <span class="at">lambda_mode =</span> <span class="st">"auto"</span>,</span>
+<span id="cb2-19"><a href="#cb2-19" aria-hidden="true" tabindex="-1"></a>  <span class="at">scaling     =</span> <span class="st">"noise_sd"</span>,</span>
+<span id="cb2-20"><a href="#cb2-20" aria-hidden="true" tabindex="-1"></a>  <span class="at">penalty     =</span> <span class="st">"sobolev"</span>,</span>
+<span id="cb2-21"><a href="#cb2-21" aria-hidden="true" tabindex="-1"></a>  <span class="at">rwls        =</span> <span class="st">"auto"</span></span>
+<span id="cb2-22"><a href="#cb2-22" aria-hidden="true" tabindex="-1"></a>)</span>
+<span id="cb2-23"><a href="#cb2-23" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb2-24"><a href="#cb2-24" aria-hidden="true" tabindex="-1"></a><span class="co"># 2A. Sustained working-memory delay amplitude &amp; trial panel (lags = 0, source_model = "duration")</span></span>
+<span id="cb2-25"><a href="#cb2-25" aria-hidden="true" tabindex="-1"></a><span class="co">#     -&gt; estimation = "auto" automatically runs the direct multiphase forward BOLD-space solver!</span></span>
+<span id="cb2-26"><a href="#cb2-26" aria-hidden="true" tabindex="-1"></a>ep_delay <span class="ot">&lt;-</span> <span class="fu">decon_epoch_regression</span>(</span>
+<span id="cb2-27"><a href="#cb2-27" aria-hidden="true" tabindex="-1"></a>  <span class="at">deconvolution      =</span> decon,</span>
+<span id="cb2-28"><a href="#cb2-28" aria-hidden="true" tabindex="-1"></a>  <span class="at">covariates         =</span> <span class="sc">~</span> load_c,           <span class="co"># or NULL for a covariate-agnostic parcel panel</span></span>
+<span id="cb2-29"><a href="#cb2-29" aria-hidden="true" tabindex="-1"></a>  <span class="at">events             =</span> sub_obj<span class="sc">$</span>events,</span>
+<span id="cb2-30"><a href="#cb2-30" aria-hidden="true" tabindex="-1"></a>  <span class="at">target_condition   =</span> <span class="st">"delay"</span>,</span>
+<span id="cb2-31"><a href="#cb2-31" aria-hidden="true" tabindex="-1"></a>  <span class="at">lags               =</span> <span class="dv">0</span>,</span>
+<span id="cb2-32"><a href="#cb2-32" aria-hidden="true" tabindex="-1"></a>  <span class="at">source_model       =</span> <span class="st">"duration"</span>,</span>
+<span id="cb2-33"><a href="#cb2-33" aria-hidden="true" tabindex="-1"></a>  <span class="at">trial_durations    =</span> <span class="st">"duration"</span>,         <span class="co"># per-trial delay duration column in events</span></span>
+<span id="cb2-34"><a href="#cb2-34" aria-hidden="true" tabindex="-1"></a>  <span class="at">duration_scale     =</span> <span class="st">"rate"</span>,</span>
+<span id="cb2-35"><a href="#cb2-35" aria-hidden="true" tabindex="-1"></a>  <span class="at">restore_scale      =</span> <span class="cn">TRUE</span>,</span>
+<span id="cb2-36"><a href="#cb2-36" aria-hidden="true" tabindex="-1"></a>  <span class="at">parcel_groups      =</span> sub_obj<span class="sc">$</span>parcel_ids,</span>
+<span id="cb2-37"><a href="#cb2-37" aria-hidden="true" tabindex="-1"></a>  <span class="at">variance_confounds =</span> sub_obj,</span>
+<span id="cb2-38"><a href="#cb2-38" aria-hidden="true" tabindex="-1"></a>  <span class="at">whiten_panel       =</span> <span class="cn">TRUE</span>,</span>
+<span id="cb2-39"><a href="#cb2-39" aria-hidden="true" tabindex="-1"></a>  <span class="at">return_panel       =</span> <span class="cn">TRUE</span></span>
+<span id="cb2-40"><a href="#cb2-40" aria-hidden="true" tabindex="-1"></a>)</span>
+<span id="cb2-41"><a href="#cb2-41" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb2-42"><a href="#cb2-42" aria-hidden="true" tabindex="-1"></a><span class="co"># Check phase collinearity diagnostic before interpreting phase-specific slopes:</span></span>
+<span id="cb2-43"><a href="#cb2-43" aria-hidden="true" tabindex="-1"></a><span class="fu">subset</span>(ep_delay<span class="sc">$</span>coefficients, term <span class="sc">==</span> <span class="st">"load_c"</span>)[, <span class="fu">c</span>(<span class="st">"voxel"</span>, <span class="st">"beta_corrected"</span>, <span class="st">"se_corrected"</span>, <span class="st">"identifiability_ratio"</span>)]</span>
+<span id="cb2-44"><a href="#cb2-44" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb2-45"><a href="#cb2-45" aria-hidden="true" tabindex="-1"></a><span class="co"># 2B. Want the full second-by-second peri-event waveform from the SAME decon object?</span></span>
+<span id="cb2-46"><a href="#cb2-46" aria-hidden="true" tabindex="-1"></a><span class="co">#     -&gt; Requesting a lag grid automatically uses continuous deconvolved trajectory readouts!</span></span>
+<span id="cb2-47"><a href="#cb2-47" aria-hidden="true" tabindex="-1"></a>ep_probe_wave <span class="ot">&lt;-</span> <span class="fu">decon_epoch_regression</span>(</span>
+<span id="cb2-48"><a href="#cb2-48" aria-hidden="true" tabindex="-1"></a>  <span class="at">deconvolution    =</span> decon,</span>
+<span id="cb2-49"><a href="#cb2-49" aria-hidden="true" tabindex="-1"></a>  <span class="at">covariates       =</span> <span class="sc">~</span> load_c,</span>
+<span id="cb2-50"><a href="#cb2-50" aria-hidden="true" tabindex="-1"></a>  <span class="at">events           =</span> sub_obj<span class="sc">$</span>events,</span>
+<span id="cb2-51"><a href="#cb2-51" aria-hidden="true" tabindex="-1"></a>  <span class="at">target_condition =</span> <span class="st">"probe"</span>,</span>
+<span id="cb2-52"><a href="#cb2-52" aria-hidden="true" tabindex="-1"></a>  <span class="at">lags             =</span> <span class="fu">seq</span>(<span class="sc">-</span><span class="dv">2</span>, <span class="dv">6</span>, <span class="at">by =</span> <span class="dv">1</span>),</span>
+<span id="cb2-53"><a href="#cb2-53" aria-hidden="true" tabindex="-1"></a>  <span class="at">source_model     =</span> <span class="st">"impulse"</span>,</span>
+<span id="cb2-54"><a href="#cb2-54" aria-hidden="true" tabindex="-1"></a>  <span class="at">restore_scale    =</span> <span class="cn">TRUE</span>,</span>
+<span id="cb2-55"><a href="#cb2-55" aria-hidden="true" tabindex="-1"></a>  <span class="at">parcel_groups    =</span> sub_obj<span class="sc">$</span>parcel_ids,</span>
+<span id="cb2-56"><a href="#cb2-56" aria-hidden="true" tabindex="-1"></a>  <span class="at">return_panel     =</span> <span class="cn">TRUE</span></span>
+<span id="cb2-57"><a href="#cb2-57" aria-hidden="true" tabindex="-1"></a>)</span>
+<span id="cb2-58"><a href="#cb2-58" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb2-59"><a href="#cb2-59" aria-hidden="true" tabindex="-1"></a><span class="co"># Optional Shortcut: If a study ONLY needs lags = 0 forward fits and never needs multi-lag</span></span>
+<span id="cb2-60"><a href="#cb2-60" aria-hidden="true" tabindex="-1"></a><span class="co"># deconvolved trajectories, decon_epoch_regression() can accept hrf_fit + bold directly:</span></span>
+<span id="cb2-61"><a href="#cb2-61" aria-hidden="true" tabindex="-1"></a><span class="co"># ep_fast &lt;- decon_epoch_regression(hrf_fit, bold = sub_obj, covariates = ~ load_c,</span></span>
+<span id="cb2-62"><a href="#cb2-62" aria-hidden="true" tabindex="-1"></a><span class="co">#   events = sub_obj$events, target_condition = "delay", lags = 0, source_model = "duration")</span></span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+</div>
+
+
+</section>
+</section>
+
+</main> <!-- /main -->
+<script id="quarto-html-after-body" type="application/javascript">
+  window.document.addEventListener("DOMContentLoaded", function (event) {
+    const icon = "";
+    const anchorJS = new window.AnchorJS();
+    anchorJS.options = {
+      placement: 'right',
+      icon: icon
+    };
+    anchorJS.add('.anchored');
+    const isCodeAnnotation = (el) => {
+      for (const clz of el.classList) {
+        if (clz.startsWith('code-annotation-')) {                     
+          return true;
+        }
+      }
+      return false;
+    }
+    const onCopySuccess = function(e) {
+      // button target
+      const button = e.trigger;
+      // don't keep focus
+      button.blur();
+      // flash "checked"
+      button.classList.add('code-copy-button-checked');
+      var currentTitle = button.getAttribute("title");
+      button.setAttribute("title", "Copied!");
+      let tooltip;
+      if (window.bootstrap) {
+        button.setAttribute("data-bs-toggle", "tooltip");
+        button.setAttribute("data-bs-placement", "left");
+        button.setAttribute("data-bs-title", "Copied!");
+        tooltip = new bootstrap.Tooltip(button, 
+          { trigger: "manual", 
+            customClass: "code-copy-button-tooltip",
+            offset: [0, -8]});
+        tooltip.show();    
+      }
+      setTimeout(function() {
+        if (tooltip) {
+          tooltip.hide();
+          button.removeAttribute("data-bs-title");
+          button.removeAttribute("data-bs-toggle");
+          button.removeAttribute("data-bs-placement");
+        }
+        button.setAttribute("title", currentTitle);
+        button.classList.remove('code-copy-button-checked');
+      }, 1000);
+      // clear code selection
+      e.clearSelection();
+    }
+    const getTextToCopy = function(trigger) {
+      const outerScaffold = trigger.parentElement.cloneNode(true);
+      const codeEl = outerScaffold.querySelector('code');
+      for (const childEl of codeEl.children) {
+        if (isCodeAnnotation(childEl)) {
+          childEl.remove();
+        }
+      }
+      return codeEl.innerText;
+    }
+    const clipboard = new window.ClipboardJS('.code-copy-button:not([data-in-quarto-modal])', {
+      text: getTextToCopy
+    });
+    clipboard.on('success', onCopySuccess);
+    if (window.document.getElementById('quarto-embedded-source-code-modal')) {
+      const clipboardModal = new window.ClipboardJS('.code-copy-button[data-in-quarto-modal]', {
+        text: getTextToCopy,
+        container: window.document.getElementById('quarto-embedded-source-code-modal')
+      });
+      clipboardModal.on('success', onCopySuccess);
+    }
+      var localhostRegex = new RegExp(/^(?:http|https):\/\/localhost\:?[0-9]*\//);
+      var mailtoRegex = new RegExp(/^mailto:/);
+        var filterRegex = new RegExp("https:\/\/hallquistlab\.github\.io\/medusa\/book\/");
+      var isInternal = (href) => {
+          return filterRegex.test(href) || localhostRegex.test(href) || mailtoRegex.test(href);
+      }
+      // Inspect non-navigation links and adorn them if external
+      window.quartoDecorateExternalLinks = function (root) {
+     var links = (root || window.document).querySelectorAll('a[href]:not(.nav-link):not(.navbar-brand):not(.toc-action):not(.sidebar-link):not(.sidebar-item-toggle):not(.pagination-link):not(.no-external):not([aria-hidden]):not(.dropdown-item):not(.quarto-navigation-tool):not(.about-link)');
+      for (var i=0; i<links.length; i++) {
+        const link = links[i];
+        if (!isInternal(link.href)) {
+          // undo the damage that might have been done by quarto-nav.js in the case of
+          // links that we want to consider external
+          if (link.dataset.originalHref !== undefined) {
+            link.href = link.dataset.originalHref;
+          }
+          if (!link.classList.contains('no-external-icon')) {
+          }
+        }
+      }
+      };
+      window.quartoDecorateExternalLinks(window.document);
+    // Esc closes the popup (WCAG 1.4.13) and focus leaving both trigger and
+    // popup closes it (WCAG 2.4.11); tippy handles neither for interactive popups.
+    const hideOnEscAndFocusOut = {
+      name: 'hideOnEscAndFocusOut',
+      defaultValue: true,
+      fn(instance) {
+        const dismiss = () => {
+          // A show scheduled by the trigger delay would otherwise reopen it
+          instance.clearDelayTimeouts();
+          instance.hide();
+        };
+        const onKeyDown = (event) => {
+          if (event.key !== 'Escape') {
+            return;
+          }
+          // Keep Esc from also reaching page handlers (e.g. reveal.js overview),
+          // except an open reveal.js slide menu, which Esc should close too.
+          // The menu handles keys only when its keyboard option is on.
+          const menuHandlesEsc = window.Reveal?.getPlugin?.('menu')?.isOpen() &&
+            window.Reveal.getConfig().menu?.keyboard !== false;
+          if (!menuHandlesEsc) {
+            event.stopPropagation();
+          }
+          if (instance.popper.contains(window.document.activeElement)) {
+            // Disabled while refocusing so the focus trigger does not reopen it
+            instance.disable();
+            instance.reference.focus();
+            instance.enable();
+          }
+          dismiss();
+        };
+        const onFocusOut = (event) => {
+          const target = event.relatedTarget;
+          if (target && !instance.reference.contains(target) &&
+              !instance.popper.contains(target)) {
+            dismiss();
+          }
+        };
+        // On the trigger too: a click trigger (code-annotations: select) has no
+        // blur handling. Attached for the instance's lifetime so leaving the
+        // trigger also cancels a show still pending on the trigger delay.
+        instance.reference.addEventListener('focusout', onFocusOut);
+        return {
+          onShow() {
+            window.document.addEventListener('keydown', onKeyDown, true);
+            instance.popper.addEventListener('focusout', onFocusOut);
+          },
+          onHide() {
+            window.document.removeEventListener('keydown', onKeyDown, true);
+            instance.popper.removeEventListener('focusout', onFocusOut);
+          },
+          onDestroy() {
+            instance.reference.removeEventListener('focusout', onFocusOut);
+          },
+        };
+      },
+    };
+    function tippyHover(el, contentFn, onTriggerFn, onUntriggerFn) {
+      const config = {
+        allowHTML: true,
+        maxWidth: 500,
+        delay: 100,
+        arrow: false,
+        appendTo: function(el) {
+            return el.parentElement;
+        },
+        interactive: true,
+        interactiveBorder: 10,
+        theme: 'quarto',
+        placement: 'bottom-start',
+        plugins: [hideOnEscAndFocusOut],
+      };
+      if (contentFn) {
+        config.content = contentFn;
+      }
+      if (onTriggerFn) {
+        config.onTrigger = onTriggerFn;
+      }
+      if (onUntriggerFn) {
+        config.onUntrigger = onUntriggerFn;
+      }
+      window.tippy(el, config); 
+    }
+    const noterefs = window.document.querySelectorAll('a[role="doc-noteref"]');
+    for (var i=0; i<noterefs.length; i++) {
+      const ref = noterefs[i];
+      tippyHover(ref, function() {
+        // use id or data attribute instead here
+        let href = ref.getAttribute('data-footnote-href') || ref.getAttribute('href');
+        try { href = new URL(href).hash; } catch {}
+        const id = href.replace(/^#\/?/, "");
+        const note = window.document.getElementById(id);
+        if (note) {
+          return note.innerHTML;
+        } else {
+          return "";
+        }
+      });
+    }
+    const xrefs = window.document.querySelectorAll('a.quarto-xref');
+    const processXRef = (id, note) => {
+      // Strip column container classes
+      const stripColumnClz = (el) => {
+        el.classList.remove("page-full", "page-columns");
+        if (el.children) {
+          for (const child of el.children) {
+            stripColumnClz(child);
+          }
+        }
+      }
+      stripColumnClz(note)
+      if (id === null || id.startsWith('sec-')) {
+        // Special case sections, only their first couple elements
+        const container = document.createElement("div");
+        if (note.children && note.children.length > 2) {
+          container.appendChild(note.children[0].cloneNode(true));
+          for (let i = 1; i < note.children.length; i++) {
+            const child = note.children[i];
+            if (child.tagName === "P" && child.innerText === "") {
+              continue;
+            } else {
+              container.appendChild(child.cloneNode(true));
+              break;
+            }
+          }
+          if (window.Quarto?.typesetMath) {
+            window.Quarto.typesetMath(container);
+          }
+          return container.innerHTML
+        } else {
+          if (window.Quarto?.typesetMath) {
+            window.Quarto.typesetMath(note);
+          }
+          return note.innerHTML;
+        }
+      } else {
+        // Remove any anchor links if they are present
+        const anchorLink = note.querySelector('a.anchorjs-link');
+        if (anchorLink) {
+          anchorLink.remove();
+        }
+        if (window.Quarto?.typesetMath) {
+          window.Quarto.typesetMath(note);
+        }
+        if (note.classList.contains("callout")) {
+          return note.outerHTML;
+        } else {
+          return note.innerHTML;
+        }
+      }
+    }
+    for (var i=0; i<xrefs.length; i++) {
+      const xref = xrefs[i];
+      tippyHover(xref, undefined, function(instance) {
+        instance.disable();
+        let url = xref.getAttribute('href');
+        let hash = undefined; 
+        if (url.startsWith('#')) {
+          hash = url;
+        } else {
+          try { hash = new URL(url).hash; } catch {}
+        }
+        if (hash) {
+          const id = hash.replace(/^#\/?/, "");
+          const note = window.document.getElementById(id);
+          if (note !== null) {
+            try {
+              const html = processXRef(id, note.cloneNode(true));
+              instance.setContent(html);
+            } finally {
+              instance.enable();
+              instance.show();
+            }
+          } else {
+            // See if we can fetch this
+            fetch(url.split('#')[0])
+            .then(res => res.text())
+            .then(html => {
+              const parser = new DOMParser();
+              const htmlDoc = parser.parseFromString(html, "text/html");
+              const note = htmlDoc.getElementById(id);
+              if (note !== null) {
+                const html = processXRef(id, note);
+                instance.setContent(html);
+              } 
+            }).finally(() => {
+              instance.enable();
+              instance.show();
+            });
+          }
+        } else {
+          // See if we can fetch a full url (with no hash to target)
+          // This is a special case and we should probably do some content thinning / targeting
+          fetch(url)
+          .then(res => res.text())
+          .then(html => {
+            const parser = new DOMParser();
+            const htmlDoc = parser.parseFromString(html, "text/html");
+            const note = htmlDoc.querySelector('main.content');
+            if (note !== null) {
+              // This should only happen for chapter cross references
+              // (since there is no id in the URL)
+              // remove the first header
+              if (note.children.length > 0 && note.children[0].tagName === "HEADER") {
+                note.children[0].remove();
+              }
+              const html = processXRef(null, note);
+              instance.setContent(html);
+            } 
+          }).finally(() => {
+            instance.enable();
+            instance.show();
+          });
+        }
+      }, function(instance) {
+      });
+    }
+        let selectedAnnoteEl;
+        const selectorForAnnotation = ( cell, annotation) => {
+          let cellAttr = 'data-code-cell="' + cell + '"';
+          let lineAttr = 'data-code-annotation="' +  annotation + '"';
+          const selector = 'span[' + cellAttr + '][' + lineAttr + ']';
+          return selector;
+        }
+        const selectCodeLines = (annoteEl) => {
+          const doc = window.document;
+          const targetCell = annoteEl.getAttribute("data-target-cell");
+          const targetAnnotation = annoteEl.getAttribute("data-target-annotation");
+          const annoteSpan = window.document.querySelector(selectorForAnnotation(targetCell, targetAnnotation));
+          const lines = annoteSpan.getAttribute("data-code-lines").split(",");
+          const lineIds = lines.map((line) => {
+            return targetCell + "-" + line;
+          })
+          // Each band is positioned against its own containing block, which is
+          // not the offsetParent of the lines, so place it from client rects.
+          const placeBand = (band, firstEl, lastEl, codeBlock) => {
+            const container = band.offsetParent;
+            if (container === null) {
+              return;
+            }
+            const containerRect = container.getBoundingClientRect();
+            // Reveal.js scales slides with a transform, so convert client
+            // pixels back to the CSS pixels of the container.
+            const scale = containerRect.height / container.offsetHeight || 1;
+            const firstRect = firstEl.getBoundingClientRect();
+            const lastRect = lastEl.getBoundingClientRect();
+            const top = (firstRect.top - containerRect.top) / scale - container.clientTop + container.scrollTop;
+            const height = (lastRect.bottom - firstRect.top) / scale;
+            band.style.top = top - 2 + "px";
+            band.style.height = height + 4 + "px";
+            if (codeBlock) {
+              // Without the copy button wrapper, the containing block is wider
+              // than the code block, so span the code block explicitly.
+              const blockRect = codeBlock.getBoundingClientRect();
+              band.style.left = (blockRect.left - containerRect.left) / scale - container.clientLeft + container.scrollLeft + "px";
+              band.style.width = blockRect.width / scale + "px";
+            }
+          };
+          if (lineIds.length > 0) {
+            const el = window.document.getElementById(lineIds[0]);
+            const lastEl = window.document.getElementById(lineIds[lineIds.length - 1]);
+            const parent = el.parentElement.parentElement;
+            // cook up a div (if necessary) and position it
+            let div = window.document.getElementById("code-annotation-line-highlight");
+            if (div === null) {
+              div = window.document.createElement("div");
+              div.setAttribute("id", "code-annotation-line-highlight");
+              div.style.position = 'absolute';
+              parent.appendChild(div);
+            }
+            placeBand(div, el, lastEl, parent.closest("div.sourceCode") || parent);
+            let gutterDiv = window.document.getElementById("code-annotation-line-highlight-gutter");
+            if (gutterDiv === null) {
+              gutterDiv = window.document.createElement("div");
+              gutterDiv.setAttribute("id", "code-annotation-line-highlight-gutter");
+              gutterDiv.style.position = 'absolute';
+              const codeCell = window.document.getElementById(targetCell);
+              const gutter = codeCell.querySelector('.code-annotation-gutter');
+              gutter.appendChild(gutterDiv);
+            }
+            placeBand(gutterDiv, el, lastEl);
+            selectedAnnoteEl = annoteEl;
+          }
+        };
+        const unselectCodeLines = () => {
+          const elementsIds = ["code-annotation-line-highlight", "code-annotation-line-highlight-gutter"];
+          elementsIds.forEach((elId) => {
+            const div = window.document.getElementById(elId);
+            if (div) {
+              div.remove();
+            }
+          });
+          selectedAnnoteEl = undefined;
+        };
+          // Handle positioning of the toggle
+      window.addEventListener(
+        "resize",
+        throttle(() => {
+          elRect = undefined;
+          if (selectedAnnoteEl) {
+            selectCodeLines(selectedAnnoteEl);
+          }
+        }, 10)
+      );
+      function throttle(fn, ms) {
+      let throttle = false;
+      let timer;
+        return (...args) => {
+          if(!throttle) { // first call gets through
+              fn.apply(this, args);
+              throttle = true;
+          } else { // all the others get throttled
+              if(timer) clearTimeout(timer); // cancel #2
+              timer = setTimeout(() => {
+                fn.apply(this, args);
+                timer = throttle = false;
+              }, ms);
+          }
+        };
+      }
+        // Attach click handler to the DT
+        const annoteDls = window.document.querySelectorAll('dt[data-target-cell]');
+        for (const annoteDlNode of annoteDls) {
+          annoteDlNode.addEventListener('click', (event) => {
+            const clickedEl = event.target;
+            if (clickedEl !== selectedAnnoteEl) {
+              unselectCodeLines();
+              const activeEl = window.document.querySelector('dt[data-target-cell].code-annotation-active');
+              if (activeEl) {
+                activeEl.classList.remove('code-annotation-active');
+              }
+              selectCodeLines(clickedEl);
+              clickedEl.classList.add('code-annotation-active');
+            } else {
+              // Unselect the line
+              unselectCodeLines();
+              clickedEl.classList.remove('code-annotation-active');
+            }
+          });
+        }
+    const findCites = (el) => {
+      const parentEl = el.parentElement;
+      if (parentEl) {
+        const cites = parentEl.dataset.cites;
+        if (cites) {
+          return {
+            el,
+            cites: cites.split(' ')
+          };
+        } else {
+          return findCites(el.parentElement)
+        }
+      } else {
+        return undefined;
+      }
+    };
+    var bibliorefs = window.document.querySelectorAll('a[role="doc-biblioref"]');
+    for (var i=0; i<bibliorefs.length; i++) {
+      const ref = bibliorefs[i];
+      const citeInfo = findCites(ref);
+      if (citeInfo) {
+        tippyHover(citeInfo.el, function() {
+          var popup = window.document.createElement('div');
+          citeInfo.cites.forEach(function(cite) {
+            var citeDiv = window.document.createElement('div');
+            citeDiv.classList.add('hanging-indent');
+            citeDiv.classList.add('csl-entry');
+            var biblioDiv = window.document.getElementById('ref-' + cite);
+            if (biblioDiv) {
+              citeDiv.innerHTML = biblioDiv.innerHTML;
+            }
+            popup.appendChild(citeDiv);
+          });
+          return popup.innerHTML;
+        });
+      }
+    }
+  });
+  </script>
+  <script type="application/javascript">
+  window.quartoScrollableRegionsLabels = {"code":"Scrollable code","output":"Scrollable output"};
+  </script>
+<nav class="page-navigation" aria-label="Page">
+  <div class="nav-page nav-page-previous">
+      <a href="./evidence.html" class="pagination-link" aria-label="What Validation Proves—and Building Study-Specific Checks">
+        <i class="bi bi-arrow-left-short"></i> <span class="nav-page-text"><span class="chapter-title">What Validation Proves—and Building Study-Specific Checks</span></span>
+      </a>          
+  </div>
+  <div class="nav-page nav-page-next">
+      <a href="./reporting.html" class="pagination-link" aria-label="Reporting MEDuSA in Empirical Papers and Reviewer FAQ">
+        <span class="nav-page-text"><span class="chapter-title">Reporting MEDuSA in Empirical Papers and Reviewer FAQ</span></span> <i class="bi bi-arrow-right-short"></i>
+      </a>
+  </div>
+</nav>
+</div> <!-- /content -->
+
+
+
+
+</body></html>

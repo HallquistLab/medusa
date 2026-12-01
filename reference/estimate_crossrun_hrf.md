@@ -168,9 +168,9 @@ estimate_crossrun_hrf(
   fractional-ridge trial deviations with matched effective degrees of
   freedom `fracridge` across candidates, robust to rapid ITIs and
   zero-mean modulation), or `"auto"` (scores with `"condition"` first
-  and automatically rescues unmodeled zero-mean trial-modulated
-  parcels/voxels via `"trial_ridge"` when calibrated training-run task
-  evidence supports it).
+  and automatically rescues both zero-mean and mixed mean-plus-modulated
+  trial-varying parcels/voxels via `"trial_ridge"` when calibrated
+  training-run task evidence supports it).
 
 - noise_model:
 
@@ -291,9 +291,11 @@ estimate_crossrun_hrf(
 - hrf_modulators:
 
   Optional trial-level parametric modulator(s) included in Step-1 HRF
-  scoring: either a character vector of column names in `events` (e.g.,
-  `"rpe"`), or a per-run list of numeric vectors/matrices/data.frames
-  aligned with `events`. Default `NULL`.
+  scoring: `"auto"` to automatically include numeric within-condition
+  modulator columns present in `events`, a one-sided formula (e.g.,
+  `~ load_c + rpe`), a character vector of column names in `events`, or
+  a per-run list of numeric vectors/matrices/data.frames aligned with
+  `events`. Default `NULL`.
 
 - fracridge:
 

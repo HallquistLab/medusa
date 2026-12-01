@@ -83,7 +83,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <link href="../site_libs/quarto-html/quarto-syntax-highlighting-63b5708e65d6cd79cd7618c58d0c21e7.css" rel="stylesheet" id="quarto-text-highlighting-styles">
 <script src="../site_libs/bootstrap/bootstrap.min.js"></script>
 <link href="../site_libs/bootstrap/bootstrap-icons.css" rel="stylesheet">
-<link href="../site_libs/bootstrap/bootstrap-0d3163d0c975970375c8d23ee6a07c0b.min.css" rel="stylesheet" append-hash="true" id="quarto-bootstrap" data-mode="light">
+<link href="../site_libs/bootstrap/bootstrap-4db9d48769334c63c9a53a170ee5e718.min.css" rel="stylesheet" append-hash="true" id="quarto-bootstrap" data-mode="light">
 <script id="quarto-search-options" type="application/json">{
   "location": "sidebar",
   "copy-button": false,
@@ -305,6 +305,11 @@ window.Quarto = {
       <ul id="quarto-sidebar-section-4" aria-labelledby="quarto-sidebar-section-4-label" class="collapse list-unstyled sidebar-section depth1 show">  
           <li class="sidebar-item">
   <div class="sidebar-item-container"> 
+  <a href="../multiphase_forward_appendix.html" class="sidebar-item-text sidebar-link"><span class="chapter-title">Multiphase Tasks, Sustained Epochs, and Forward vs.&nbsp;Deconvolved Estimation</span></a>
+  </div>
+</li>
+          <li class="sidebar-item">
+  <div class="sidebar-item-container"> 
   <a href="../reporting.html" class="sidebar-item-text sidebar-link"><span class="chapter-title">Reporting MEDuSA in Empirical Papers and Reviewer FAQ</span></a>
   </div>
 </li>
@@ -425,8 +430,8 @@ window.Quarto = {
 <tbody>
 <tr class="odd">
 <td><code>deconvolution</code></td>
-<td><code>"crossrun_decon"</code> S3 object from <code>deconvolve_crossrun_hrf()</code></td>
-<td>Carries <code>activity</code> together with <code>hrf_fit</code>, <code>scaling</code>, <code>noise_innovations</code>, and <code>frame_weights</code> so Step 3 reconstructs the exact stratum inverse operator <span class="math inline">\(D_r\)</span> and noise covariance <span class="math inline">\(\Sigma_r\)</span>.</td>
+<td><code>"crossrun_decon"</code> S3 object from <code>deconvolve_crossrun_hrf()</code> (or <code>"crossrun_hrf"</code> + <code>bold</code> for <code>lags = 0</code> forward fits)</td>
+<td>Carries <code>activity</code> and cached <code>bold_obs</code> (<span class="math inline">\(\le 16{,}384\)</span> voxels) together with <code>hrf_fit</code>, <code>scaling</code>, <code>noise_innovations</code>, and <code>frame_weights</code> so Step 3 reconstructs the exact stratum operator and noise covariance <span class="math inline">\(\Sigma_r\)</span>.</td>
 </tr>
 <tr class="even">
 <td><code>events</code> &amp; <code>target_condition</code></td>
@@ -444,9 +449,9 @@ window.Quarto = {
 <td>Evaluates event-locked readouts at arbitrary offsets without resampling BOLD, shifting both the readout window and modeled target source to <span class="math inline">\(t_i + \tau\)</span>.</td>
 </tr>
 <tr class="odd">
-<td><code>source_model</code>, <code>trial_durations</code>, &amp; <code>duration_scale</code></td>
-<td><code>"impulse"</code>, <code>"window"</code>, or <code>"duration"</code>; optional target durations (s); <code>"rate"</code> or <code>"integral"</code></td>
-<td>Specifies the latent neural waveform represented by each trial amplitude so variable reaction times can be modeled either as firing height (<code>"rate"</code>) or time-integrated activity (<code>"integral"</code>).</td>
+<td><code>source_model</code>, <code>trial_durations</code>, <code>duration_scale</code>, &amp; <code>estimation</code></td>
+<td><code>"impulse"</code>, <code>"window"</code>, or <code>"duration"</code>; optional target durations (s); <code>"rate"</code> or <code>"integral"</code>; <code>estimation = c("auto", "deconvolved", "forward")</code></td>
+<td>Specifies the latent neural waveform and estimation space: under <code>estimation = "auto"</code>, single-epoch duration models at <code>lags = 0</code> automatically use direct <code>"forward"</code> multiphase BOLD-space estimation (eliminating deconvolution boxcar-edge smoothing), while multi-lag trajectories use <code>"deconvolved"</code>.</td>
 </tr>
 <tr class="even">
 <td><code>demix_other_events</code>, <code>other_event_model</code>, <code>demix_target_trials</code>, &amp; <code>demix_within_trial</code></td>
@@ -484,8 +489,8 @@ window.Quarto = {
 </tr>
 <tr class="even">
 <td><code>coefficients</code> &amp; <code>summary</code></td>
-<td>Per-unit × lag × term <code>data.frame</code> (<code>beta_raw</code>, <code>beta_corrected</code>, <code>beta_unweighted</code>, <code>beta_weighted</code>, <code>beta_gls</code>, SEs, moderated <code>df</code>, <span class="math inline">\(t\)</span>, <span class="math inline">\(p\)</span>); lag summary</td>
-<td>Places uncorrected (<code>beta_raw</code>) and de-mixed/GLS slopes side by side under the same Step 2 inverse so the impact of operator de-mixing and precision weighting is transparent.</td>
+<td>Per-unit × lag × term <code>data.frame</code> (<code>beta_raw</code>, <code>beta_corrected</code>, <code>beta_unweighted</code>, <code>beta_weighted</code>, <code>beta_gls</code>, SEs, moderated <code>df</code>, <span class="math inline">\(t\)</span>, <span class="math inline">\(p\)</span>, <code>identifiability_ratio</code>); lag summary</td>
+<td>Places uncorrected (<code>beta_raw</code>) and de-mixed / forward Woodbury GLS slopes side by side, accompanied by <code>identifiability_ratio</code> <span class="math inline">\(\in [0, 1]\)</span> measuring unique target-phase Fisher information after flanking-phase projection.</td>
 </tr>
 <tr class="odd">
 <td><code>lag_resolution</code> &amp; <code>lag_error_cor</code></td>
@@ -533,7 +538,7 @@ Figure&nbsp;7.2: Same simulated constant-rate variable-duration BOLD series anal
 </figcaption>
 </figure>
 </div>
-<p><strong>Choice point — Source model (<code>source_model</code> &amp; <code>duration_scale</code>) and <code>readout_kernel</code>:</strong> Pair <code>readout_kernel = "triangle"</code> (<code>readout_width = 1.5 * tr</code>) with <code>source_model = "impulse"</code> for brief phasic events (e.g., feedback delivery). For variable-duration epochs (e.g., choice deliberation), pass <code>source_model = "duration"</code> with <code>trial_durations = rt</code> and choose <code>duration_scale = "rate"</code> to test neural intensity per unit time or <code>"integral"</code> to test cumulative activity.</p>
+<p><strong>Choice point — Source model (<code>source_model</code> &amp; <code>duration_scale</code>), <code>estimation</code>, and <code>readout_kernel</code>:</strong> Pair <code>readout_kernel = "triangle"</code> (<code>readout_width = 1.5 * tr</code>) with <code>source_model = "impulse"</code> for multi-lag peri-event trajectories around brief phasic events (e.g., feedback delivery). For sustained or variable-duration epochs (e.g., working-memory maintenance delays or choice deliberation RTs), pass <code>source_model = "duration"</code> with <code>trial_durations</code> and choose <code>duration_scale = "rate"</code> to test neural firing intensity per unit time or <code>"integral"</code> to test cumulative activity. Under the default <strong><code>estimation = "auto"</code></strong>, evaluating <code>source_model = "duration"</code> at a single onset-locked epoch (<code>lags = 0</code>) automatically activates MEDuSA’s <strong>direct multiphase forward BOLD-space solver</strong> (<code>estimation_used = "forward"</code>), fitting prewhitened causal boxcars directly in BOLD space with a dual impulse + RT-boxcar basis on variable-duration flanking phases while returning the exact same <code>$panel</code> and <code>$coefficients</code> structure (see the <a href="../multiphase_forward_appendix.html">Multiphase &amp; Sustained Epochs Appendix</a>). For multi-lag sweeps (<code>length(lags) &gt; 1</code>), <code>"auto"</code> uses continuous <code>"deconvolved"</code> readouts automatically.</p>
 <hr>
 </section>
 <section id="write-the-epoch-measurement-model-and-subtract-non-target-spillover" class="level3">
@@ -853,23 +858,24 @@ Figure&nbsp;7.9: Within-run total trial correlation before and after symmetric t
 <span id="cb3-4"><a href="#cb3-4" aria-hidden="true" tabindex="-1"></a>  <span class="at">events              =</span> events,</span>
 <span id="cb3-5"><a href="#cb3-5" aria-hidden="true" tabindex="-1"></a>  <span class="at">target_condition    =</span> <span class="st">"feedback"</span>,</span>
 <span id="cb3-6"><a href="#cb3-6" aria-hidden="true" tabindex="-1"></a>  <span class="at">lags                =</span> <span class="fu">seq</span>(<span class="sc">-</span><span class="dv">2</span>, <span class="dv">4</span>, <span class="at">by =</span> <span class="dv">1</span>),</span>
-<span id="cb3-7"><a href="#cb3-7" aria-hidden="true" tabindex="-1"></a>  <span class="at">source_model        =</span> <span class="st">"impulse"</span>,       <span class="co"># or "duration" + trial_durations for RT intervals</span></span>
+<span id="cb3-7"><a href="#cb3-7" aria-hidden="true" tabindex="-1"></a>  <span class="at">source_model        =</span> <span class="st">"impulse"</span>,       <span class="co"># or "duration" + trial_durations for sustained/RT intervals</span></span>
 <span id="cb3-8"><a href="#cb3-8" aria-hidden="true" tabindex="-1"></a>  <span class="at">duration_scale      =</span> <span class="st">"rate"</span>,</span>
-<span id="cb3-9"><a href="#cb3-9" aria-hidden="true" tabindex="-1"></a>  <span class="at">readout_kernel      =</span> <span class="st">"triangle"</span>,</span>
-<span id="cb3-10"><a href="#cb3-10" aria-hidden="true" tabindex="-1"></a>  <span class="at">readout_width       =</span> <span class="fl">1.5</span> <span class="sc">*</span> tr,</span>
-<span id="cb3-11"><a href="#cb3-11" aria-hidden="true" tabindex="-1"></a>  <span class="at">demix_other_events  =</span> <span class="cn">TRUE</span>,</span>
-<span id="cb3-12"><a href="#cb3-12" aria-hidden="true" tabindex="-1"></a>  <span class="at">other_event_model   =</span> <span class="st">"auto"</span>,          <span class="co"># joint (T, O) trial subtraction when phases overlap</span></span>
-<span id="cb3-13"><a href="#cb3-13" aria-hidden="true" tabindex="-1"></a>  <span class="at">demix_target_trials =</span> <span class="cn">TRUE</span>,</span>
-<span id="cb3-14"><a href="#cb3-14" aria-hidden="true" tabindex="-1"></a>  <span class="at">demix_within_trial  =</span> <span class="cn">FALSE</span>,           <span class="co"># FALSE before medusa_multilag_infer(); TRUE for 1-subject curves</span></span>
-<span id="cb3-15"><a href="#cb3-15" aria-hidden="true" tabindex="-1"></a>  <span class="at">demix_ridge         =</span> <span class="st">"auto"</span>,          <span class="co"># SURE-tuned trial ridge (or fixed 0.05)</span></span>
-<span id="cb3-16"><a href="#cb3-16" aria-hidden="true" tabindex="-1"></a>  <span class="at">restore_scale       =</span> <span class="cn">TRUE</span>,</span>
-<span id="cb3-17"><a href="#cb3-17" aria-hidden="true" tabindex="-1"></a>  <span class="at">weighting           =</span> <span class="st">"gls"</span>,</span>
-<span id="cb3-18"><a href="#cb3-18" aria-hidden="true" tabindex="-1"></a>  <span class="at">tau2_mode           =</span> <span class="st">"auto"</span>,</span>
-<span id="cb3-19"><a href="#cb3-19" aria-hidden="true" tabindex="-1"></a>  <span class="at">tau2_shrinkage      =</span> <span class="st">"auto"</span>,          <span class="co"># automatic bilateral "graph_eb" on voxelwise NIfTI maps</span></span>
-<span id="cb3-20"><a href="#cb3-20" aria-hidden="true" tabindex="-1"></a>  <span class="at">parcel_groups       =</span> parcel_ids,      <span class="co"># omit for voxelwise maps; supply to run Step 4 parcel pooling</span></span>
-<span id="cb3-21"><a href="#cb3-21" aria-hidden="true" tabindex="-1"></a>  <span class="at">whiten_panel        =</span> <span class="cn">TRUE</span>,</span>
-<span id="cb3-22"><a href="#cb3-22" aria-hidden="true" tabindex="-1"></a>  <span class="at">return_panel        =</span> <span class="cn">TRUE</span></span>
-<span id="cb3-23"><a href="#cb3-23" aria-hidden="true" tabindex="-1"></a>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<span id="cb3-9"><a href="#cb3-9" aria-hidden="true" tabindex="-1"></a>  <span class="at">estimation          =</span> <span class="st">"auto"</span>,          <span class="co"># "forward" BOLD-space at lags = 0 duration; "deconvolved" across lags</span></span>
+<span id="cb3-10"><a href="#cb3-10" aria-hidden="true" tabindex="-1"></a>  <span class="at">readout_kernel      =</span> <span class="st">"triangle"</span>,</span>
+<span id="cb3-11"><a href="#cb3-11" aria-hidden="true" tabindex="-1"></a>  <span class="at">readout_width       =</span> <span class="fl">1.5</span> <span class="sc">*</span> tr,</span>
+<span id="cb3-12"><a href="#cb3-12" aria-hidden="true" tabindex="-1"></a>  <span class="at">demix_other_events  =</span> <span class="cn">TRUE</span>,</span>
+<span id="cb3-13"><a href="#cb3-13" aria-hidden="true" tabindex="-1"></a>  <span class="at">other_event_model   =</span> <span class="st">"auto"</span>,          <span class="co"># joint (T, O) trial subtraction when phases overlap</span></span>
+<span id="cb3-14"><a href="#cb3-14" aria-hidden="true" tabindex="-1"></a>  <span class="at">demix_target_trials =</span> <span class="cn">TRUE</span>,</span>
+<span id="cb3-15"><a href="#cb3-15" aria-hidden="true" tabindex="-1"></a>  <span class="at">demix_within_trial  =</span> <span class="cn">FALSE</span>,           <span class="co"># FALSE before medusa_multilag_infer(); TRUE for 1-subject curves</span></span>
+<span id="cb3-16"><a href="#cb3-16" aria-hidden="true" tabindex="-1"></a>  <span class="at">demix_ridge         =</span> <span class="st">"auto"</span>,          <span class="co"># SURE-tuned trial ridge (or fixed 0.05)</span></span>
+<span id="cb3-17"><a href="#cb3-17" aria-hidden="true" tabindex="-1"></a>  <span class="at">restore_scale       =</span> <span class="cn">TRUE</span>,</span>
+<span id="cb3-18"><a href="#cb3-18" aria-hidden="true" tabindex="-1"></a>  <span class="at">weighting           =</span> <span class="st">"gls"</span>,</span>
+<span id="cb3-19"><a href="#cb3-19" aria-hidden="true" tabindex="-1"></a>  <span class="at">tau2_mode           =</span> <span class="st">"auto"</span>,</span>
+<span id="cb3-20"><a href="#cb3-20" aria-hidden="true" tabindex="-1"></a>  <span class="at">tau2_shrinkage      =</span> <span class="st">"auto"</span>,          <span class="co"># automatic bilateral "graph_eb" on voxelwise NIfTI maps</span></span>
+<span id="cb3-21"><a href="#cb3-21" aria-hidden="true" tabindex="-1"></a>  <span class="at">parcel_groups       =</span> parcel_ids,      <span class="co"># omit for voxelwise maps; supply to run Step 4 parcel pooling</span></span>
+<span id="cb3-22"><a href="#cb3-22" aria-hidden="true" tabindex="-1"></a>  <span class="at">whiten_panel        =</span> <span class="cn">TRUE</span>,</span>
+<span id="cb3-23"><a href="#cb3-23" aria-hidden="true" tabindex="-1"></a>  <span class="at">return_panel        =</span> <span class="cn">TRUE</span></span>
+<span id="cb3-24"><a href="#cb3-24" aria-hidden="true" tabindex="-1"></a>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
 </div>
 <table class="caption-top table">
 <thead>
@@ -882,10 +888,10 @@ Figure&nbsp;7.9: Within-run total trial correlation before and after symmetric t
 </thead>
 <tbody>
 <tr class="odd">
-<td><code>source_model</code> &amp; <code>duration_scale</code></td>
-<td><code>"impulse"</code> (brief) or <code>"duration"</code> + <code>"rate"</code> (RTs)</td>
-<td><code>"impulse"</code>, <code>"rate"</code></td>
-<td>Matches the forward neural boxcar to brief events vs.&nbsp;variable reaction-time intervals (<code>Substep 3.1</code>).</td>
+<td><code>source_model</code>, <code>duration_scale</code>, &amp; <code>estimation</code></td>
+<td><code>"impulse"</code> (brief) or <code>"duration"</code> + <code>"rate"</code> (sustained/RTs); <code>estimation = "auto"</code></td>
+<td><code>"impulse"</code>, <code>"rate"</code>, <code>"auto"</code></td>
+<td>Matches the neural source to brief events vs.&nbsp;sustained intervals (<code>Substep 3.1</code>); <code>"auto"</code> uses direct <code>"forward"</code> multiphase BOLD-space estimation at <code>lags = 0</code> for <code>source_model = "duration"</code> and <code>"deconvolved"</code> across multi-lag grids (<a href="../multiphase_forward_appendix.html">Multiphase Appendix</a>).</td>
 </tr>
 <tr class="even">
 <td><code>demix_other_events</code>, <code>other_event_model</code>, &amp; <code>demix_ridge</code></td>

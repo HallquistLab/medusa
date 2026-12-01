@@ -83,7 +83,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <link href="site_libs/quarto-html/quarto-syntax-highlighting-63b5708e65d6cd79cd7618c58d0c21e7.css" rel="stylesheet" id="quarto-text-highlighting-styles">
 <script src="site_libs/bootstrap/bootstrap.min.js"></script>
 <link href="site_libs/bootstrap/bootstrap-icons.css" rel="stylesheet">
-<link href="site_libs/bootstrap/bootstrap-0d3163d0c975970375c8d23ee6a07c0b.min.css" rel="stylesheet" append-hash="true" id="quarto-bootstrap" data-mode="light">
+<link href="site_libs/bootstrap/bootstrap-4db9d48769334c63c9a53a170ee5e718.min.css" rel="stylesheet" append-hash="true" id="quarto-bootstrap" data-mode="light">
 <script id="quarto-search-options" type="application/json">{
   "location": "sidebar",
   "copy-button": false,
@@ -303,6 +303,11 @@ window.Quarto = {
  <span class="menu-text" id="quarto-sidebar-section-4-label">Appendices</span><i class="bi bi-chevron-right" aria-hidden="true"></i></button>
       </div>
       <ul id="quarto-sidebar-section-4" aria-labelledby="quarto-sidebar-section-4-label" class="collapse list-unstyled sidebar-section depth1 show">  
+          <li class="sidebar-item">
+  <div class="sidebar-item-container"> 
+  <a href="./multiphase_forward_appendix.html" class="sidebar-item-text sidebar-link"><span class="chapter-title">Multiphase Tasks, Sustained Epochs, and Forward vs.&nbsp;Deconvolved Estimation</span></a>
+  </div>
+</li>
           <li class="sidebar-item">
   <div class="sidebar-item-container"> 
   <a href="./reporting.html" class="sidebar-item-text sidebar-link"><span class="chapter-title">Reporting MEDuSA in Empirical Papers and Reviewer FAQ</span></a>
@@ -560,7 +565,7 @@ Figure&nbsp;1.2: Live signal walkthrough across Steps 0–5 (<code>assets/quicks
 <span id="cb4-7"><a href="#cb4-7" aria-hidden="true" tabindex="-1"></a>  <span class="at">parcel_boundary =</span> <span class="st">"soft"</span>,           <span class="co"># respects atlas borders unless neighbor profiles agree</span></span>
 <span id="cb4-8"><a href="#cb4-8" aria-hidden="true" tabindex="-1"></a>  <span class="at">noise_model     =</span> <span class="st">"ar1"</span>,</span>
 <span id="cb4-9"><a href="#cb4-9" aria-hidden="true" tabindex="-1"></a>  <span class="at">evidence        =</span> <span class="st">"calibrated"</span>,</span>
-<span id="cb4-10"><a href="#cb4-10" aria-hidden="true" tabindex="-1"></a>  <span class="at">amplitude_model =</span> <span class="st">"auto"</span>,           <span class="co"># SVD fracridge captures zero-mean modulated regions</span></span>
+<span id="cb4-10"><a href="#cb4-10" aria-hidden="true" tabindex="-1"></a>  <span class="at">amplitude_model =</span> <span class="st">"auto"</span>,           <span class="co"># rescues zero-mean &amp; mixed multiphase modulated regions</span></span>
 <span id="cb4-11"><a href="#cb4-11" aria-hidden="true" tabindex="-1"></a>  <span class="at">selection_mode  =</span> <span class="st">"soft_average"</span>,</span>
 <span id="cb4-12"><a href="#cb4-12" aria-hidden="true" tabindex="-1"></a>  <span class="at">noise_pcs       =</span> <span class="st">"auto"</span>,           <span class="co"># selects K* = 0 if already clean, else removes residual physio PCs</span></span>
 <span id="cb4-13"><a href="#cb4-13" aria-hidden="true" tabindex="-1"></a>  <span class="at">highpass        =</span> <span class="dv">128</span>               <span class="co"># idempotent &lt; 1/128 Hz DCT drift projection on valid_rows</span></span>
@@ -594,26 +599,40 @@ Figure&nbsp;1.2: Live signal walkthrough across Steps 0–5 (<code>assets/quicks
 <span id="cb5-3"><a href="#cb5-3" aria-hidden="true" tabindex="-1"></a>  <span class="at">covariates          =</span> <span class="cn">NULL</span>,                <span class="co"># covariate-agnostic panel ready for any model</span></span>
 <span id="cb5-4"><a href="#cb5-4" aria-hidden="true" tabindex="-1"></a>  <span class="at">events              =</span> sub_obj<span class="sc">$</span>events,</span>
 <span id="cb5-5"><a href="#cb5-5" aria-hidden="true" tabindex="-1"></a>  <span class="at">target_condition    =</span> <span class="st">"feedback"</span>,          <span class="co"># repeat per task phase of interest (e.g., "cue")</span></span>
-<span id="cb5-6"><a href="#cb5-6" aria-hidden="true" tabindex="-1"></a>  <span class="at">lags                =</span> <span class="fu">seq</span>(<span class="sc">-</span><span class="dv">2</span>, <span class="dv">6</span>, <span class="at">by =</span> <span class="dv">1</span>),  <span class="co"># peri-event window in seconds</span></span>
-<span id="cb5-7"><a href="#cb5-7" aria-hidden="true" tabindex="-1"></a>  <span class="at">source_model        =</span> <span class="st">"impulse"</span>,           <span class="co"># use "duration" + trial_durations for variable RTs</span></span>
+<span id="cb5-6"><a href="#cb5-6" aria-hidden="true" tabindex="-1"></a>  <span class="at">lags                =</span> <span class="fu">seq</span>(<span class="sc">-</span><span class="dv">2</span>, <span class="dv">6</span>, <span class="at">by =</span> <span class="dv">1</span>),  <span class="co"># peri-event window in seconds (or lags = 0 for single-epoch boxcars)</span></span>
+<span id="cb5-7"><a href="#cb5-7" aria-hidden="true" tabindex="-1"></a>  <span class="at">source_model        =</span> <span class="st">"impulse"</span>,           <span class="co"># use "duration" + trial_durations for sustained/RT intervals</span></span>
 <span id="cb5-8"><a href="#cb5-8" aria-hidden="true" tabindex="-1"></a>  <span class="at">duration_scale      =</span> <span class="st">"rate"</span>,</span>
-<span id="cb5-9"><a href="#cb5-9" aria-hidden="true" tabindex="-1"></a>  <span class="at">demix_other_events  =</span> <span class="cn">TRUE</span>,</span>
-<span id="cb5-10"><a href="#cb5-10" aria-hidden="true" tabindex="-1"></a>  <span class="at">other_event_model   =</span> <span class="st">"auto"</span>,              <span class="co"># joint (T, O) trial subtraction when phases overlap</span></span>
-<span id="cb5-11"><a href="#cb5-11" aria-hidden="true" tabindex="-1"></a>  <span class="at">demix_target_trials =</span> <span class="cn">TRUE</span>,</span>
-<span id="cb5-12"><a href="#cb5-12" aria-hidden="true" tabindex="-1"></a>  <span class="at">demix_within_trial  =</span> <span class="cn">FALSE</span>,               <span class="co"># keep FALSE when feeding medusa_multilag_infer()</span></span>
-<span id="cb5-13"><a href="#cb5-13" aria-hidden="true" tabindex="-1"></a>  <span class="at">demix_ridge         =</span> <span class="st">"auto"</span>,              <span class="co"># SURE-tuned trial ridge</span></span>
-<span id="cb5-14"><a href="#cb5-14" aria-hidden="true" tabindex="-1"></a>  <span class="at">restore_scale       =</span> <span class="cn">TRUE</span>,</span>
-<span id="cb5-15"><a href="#cb5-15" aria-hidden="true" tabindex="-1"></a>  <span class="at">tau2_shrinkage      =</span> <span class="st">"auto"</span>,              <span class="co"># set "graph_eb" explicitly for dense &gt;= 400-parcel atlases</span></span>
-<span id="cb5-16"><a href="#cb5-16" aria-hidden="true" tabindex="-1"></a>  <span class="at">parcel_groups       =</span> sub_obj<span class="sc">$</span>parcel_ids,</span>
-<span id="cb5-17"><a href="#cb5-17" aria-hidden="true" tabindex="-1"></a>  <span class="at">variance_confounds  =</span> sub_obj,             <span class="co"># carries FD/DVARS envelopes for Step 6 connectivity POET</span></span>
-<span id="cb5-18"><a href="#cb5-18" aria-hidden="true" tabindex="-1"></a>  <span class="at">whiten_panel        =</span> <span class="cn">TRUE</span>,                <span class="co"># exports ZCA-decorrelated *_whitened columns</span></span>
-<span id="cb5-19"><a href="#cb5-19" aria-hidden="true" tabindex="-1"></a>  <span class="at">return_panel        =</span> <span class="cn">TRUE</span></span>
-<span id="cb5-20"><a href="#cb5-20" aria-hidden="true" tabindex="-1"></a>)</span>
-<span id="cb5-21"><a href="#cb5-21" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb5-22"><a href="#cb5-22" aria-hidden="true" tabindex="-1"></a><span class="co"># Tag participant ID and join external computational covariates safely on (id, run, event_index)</span></span>
-<span id="cb5-23"><a href="#cb5-23" aria-hidden="true" tabindex="-1"></a>panel_sub <span class="ot">&lt;-</span> data.table<span class="sc">::</span><span class="fu">as.data.table</span>(ep_parcel<span class="sc">$</span>panel)</span>
-<span id="cb5-24"><a href="#cb5-24" aria-hidden="true" tabindex="-1"></a>panel_sub[, id <span class="sc">:</span><span class="er">=</span> <span class="st">"sub-01"</span>]</span>
-<span id="cb5-25"><a href="#cb5-25" aria-hidden="true" tabindex="-1"></a><span class="co"># arrow::write_parquet(panel_sub, "panels/sub-01_feedback_parcel_panel.parquet")</span></span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<span id="cb5-9"><a href="#cb5-9" aria-hidden="true" tabindex="-1"></a>  <span class="at">estimation          =</span> <span class="st">"auto"</span>,              <span class="co"># "forward" BOLD-space at lags = 0 duration; "deconvolved" across lags</span></span>
+<span id="cb5-10"><a href="#cb5-10" aria-hidden="true" tabindex="-1"></a>  <span class="at">demix_other_events  =</span> <span class="cn">TRUE</span>,</span>
+<span id="cb5-11"><a href="#cb5-11" aria-hidden="true" tabindex="-1"></a>  <span class="at">other_event_model   =</span> <span class="st">"auto"</span>,              <span class="co"># joint (T, O) trial subtraction when phases overlap</span></span>
+<span id="cb5-12"><a href="#cb5-12" aria-hidden="true" tabindex="-1"></a>  <span class="at">demix_target_trials =</span> <span class="cn">TRUE</span>,</span>
+<span id="cb5-13"><a href="#cb5-13" aria-hidden="true" tabindex="-1"></a>  <span class="at">demix_within_trial  =</span> <span class="cn">FALSE</span>,               <span class="co"># keep FALSE when feeding medusa_multilag_infer()</span></span>
+<span id="cb5-14"><a href="#cb5-14" aria-hidden="true" tabindex="-1"></a>  <span class="at">demix_ridge         =</span> <span class="st">"auto"</span>,              <span class="co"># SURE-tuned trial ridge</span></span>
+<span id="cb5-15"><a href="#cb5-15" aria-hidden="true" tabindex="-1"></a>  <span class="at">restore_scale       =</span> <span class="cn">TRUE</span>,</span>
+<span id="cb5-16"><a href="#cb5-16" aria-hidden="true" tabindex="-1"></a>  <span class="at">tau2_shrinkage      =</span> <span class="st">"auto"</span>,              <span class="co"># set "graph_eb" explicitly for dense &gt;= 400-parcel atlases</span></span>
+<span id="cb5-17"><a href="#cb5-17" aria-hidden="true" tabindex="-1"></a>  <span class="at">parcel_groups       =</span> sub_obj<span class="sc">$</span>parcel_ids,</span>
+<span id="cb5-18"><a href="#cb5-18" aria-hidden="true" tabindex="-1"></a>  <span class="at">variance_confounds  =</span> sub_obj,             <span class="co"># carries FD/DVARS envelopes for Step 6 connectivity POET</span></span>
+<span id="cb5-19"><a href="#cb5-19" aria-hidden="true" tabindex="-1"></a>  <span class="at">whiten_panel        =</span> <span class="cn">TRUE</span>,                <span class="co"># exports ZCA-decorrelated *_whitened columns</span></span>
+<span id="cb5-20"><a href="#cb5-20" aria-hidden="true" tabindex="-1"></a>  <span class="at">return_panel        =</span> <span class="cn">TRUE</span></span>
+<span id="cb5-21"><a href="#cb5-21" aria-hidden="true" tabindex="-1"></a>)</span>
+<span id="cb5-22"><a href="#cb5-22" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb5-23"><a href="#cb5-23" aria-hidden="true" tabindex="-1"></a><span class="co"># Tag participant ID and join external computational covariates safely on (id, run, event_index)</span></span>
+<span id="cb5-24"><a href="#cb5-24" aria-hidden="true" tabindex="-1"></a>panel_sub <span class="ot">&lt;-</span> data.table<span class="sc">::</span><span class="fu">as.data.table</span>(ep_parcel<span class="sc">$</span>panel)</span>
+<span id="cb5-25"><a href="#cb5-25" aria-hidden="true" tabindex="-1"></a>panel_sub[, id <span class="sc">:</span><span class="er">=</span> <span class="st">"sub-01"</span>]</span>
+<span id="cb5-26"><a href="#cb5-26" aria-hidden="true" tabindex="-1"></a><span class="co"># arrow::write_parquet(panel_sub, "panels/sub-01_feedback_parcel_panel.parquet")</span></span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+</div>
+<div class="callout callout-style-default callout-note callout-titled">
+<div class="callout-header d-flex align-content-center">
+<div class="callout-icon-container">
+<i class="callout-icon"></i>
+</div>
+<div class="callout-title-container flex-fill">
+<span class="screen-reader-only">Note</span>Sustained Working-Memory Delays &amp; Variable-RT Choice Epochs (<code>source_model = "duration"</code>)
+</div>
+</div>
+<div class="callout-body-container callout-body">
+<p>You do <strong>not</strong> need a separate GLM pipeline when your target epoch is a sustained boxcar of known per-trial duration (such as a <span class="math inline">\(2\text{--}6\text{ s}\)</span> working-memory delay or a variable-RT choice window). Simply call <code>decon_epoch_regression(..., target_condition = "delay", lags = 0, source_model = "duration", trial_durations = "duration")</code>. Under the default <code>estimation = "auto"</code>, MEDuSA automatically switches at <code>lags = 0</code> to a <strong>direct multiphase forward BOLD-space solver</strong> using the exact same cross-fitted Step 1 regional HRFs, censoring, and parcel precision weights—eliminating deconvolution boxcar-edge rounding while still returning the identical <code>$panel</code> and <code>$coefficients</code> structure (plus <code>identifiability_ratio</code> to flag collinearity between closely spaced phases; see the <a href="./multiphase_forward_appendix.html">Multiphase &amp; Sustained Epochs Appendix</a>).</p>
+</div>
 </div>
 </section>
 <section id="branch-b-voxelwise-graph-eb-maps-focal-roi-panels" class="level3">
