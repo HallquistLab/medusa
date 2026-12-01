@@ -1415,7 +1415,10 @@ Rcpp::List graph_eb_tau2_csr_cpp(
     const arma::mat& U_resid,
     double d_resid,
     const Rcpp::IntegerVector& group_ids,
-    double cross_parcel_weight) {
+    double cross_parcel_weight,
+    Rcpp::Nullable<Rcpp::Function> read_residuals = R_NilValue,
+    int residual_rows = 0,
+    int block_size = 1024) {
   const int V = theta_raw.size();
   if (row_ptr.size() != V + 1) {
     Rcpp::stop("row_ptr length must equal length(theta_raw) + 1");
@@ -1423,8 +1426,44 @@ Rcpp::List graph_eb_tau2_csr_cpp(
   if (d_eff.size() != V || task_gate.size() != V) {
     Rcpp::stop("d_eff and task_gate must match length(theta_raw)");
   }
-  const bool has_resid = (static_cast<int>(U_resid.n_cols) == V && U_resid.n_rows >= 3);
-  const arma::uword m_tr = has_resid ? U_resid.n_rows : 0;
+  const bool blocked = read_residuals.isNotNull();
+  const bool has_resid = blocked ? residual_rows >= 3 :
+    (static_cast<int>(U_resid.n_cols) == V && U_resid.n_rows >= 3);
+  const arma::uword m_tr = blocked ? residual_rows : U_resid.n_rows;
+  if (blocked && (block_size <= 0 || residual_rows <= 0)) {
+    Rcpp::stop("Invalid residual block dimensions");
+  }
+
+  // Both passes visit vertices in the original graph order. Only residual
+  // columns move: each block fetches its full (possibly nonlocal) CSR halo.
+  // The pilot estimates, global median and final moderation stay mask-wide.
+  arma::mat slab;
+  std::vector<int> position(blocked ? V : 0);
+  auto load_block = [&](int first, bool neighbors) {
+    if (!blocked || !has_resid || first % block_size != 0) return;
+    Rcpp::checkUserInterrupt();
+    const int end = first + std::min(block_size, V - first);
+    std::vector<int> nodes;
+    for (int v = first; v < end; ++v) nodes.push_back(v + 1);
+    if (neighbors) {
+      const int k_lo = std::max(0, row_ptr[first] - 1);
+      const int k_hi = std::min(static_cast<int>(col_idx.size()), row_ptr[end] - 1);
+      for (int k = k_lo; k < k_hi; ++k) {
+        if (col_idx[k] >= 1 && col_idx[k] <= V) nodes.push_back(col_idx[k]);
+      }
+      std::sort(nodes.begin(), nodes.end());
+      nodes.erase(std::unique(nodes.begin(), nodes.end()), nodes.end());
+    }
+    Rcpp::Function read(read_residuals.get());
+    slab = Rcpp::as<arma::mat>(read(nodes));
+    if (slab.n_rows != m_tr || slab.n_cols != nodes.size()) {
+      Rcpp::stop("Invalid residual block returned by scratch reader");
+    }
+    for (size_t k = 0; k < nodes.size(); ++k) position[nodes[k] - 1] = k;
+  };
+  auto residual = [&](int v) {
+    return blocked ? slab.col(position[v]) : U_resid.col(v);
+  };
   const double d_res = std::max(3.0, d_resid);
   const double inv_2sig2 = 1.0 / (2.0 * std::max(sigma_spatial * sigma_spatial, 1e-12));
   const bool has_groups = (group_ids.size() == V);
@@ -1433,9 +1472,10 @@ Rcpp::List graph_eb_tau2_csr_cpp(
   std::vector<bool> valid(static_cast<size_t>(V), false);
   std::vector<double> u_norm2(static_cast<size_t>(V), 0.0);
   for (int u = 0; u < V; ++u) {
+    load_block(u, false);
     valid[static_cast<size_t>(u)] = R_finite(theta_raw[u]) && R_finite(d_eff[u]) && (d_eff[u] > 0.0);
     if (has_resid) {
-      u_norm2[static_cast<size_t>(u)] = arma::dot(U_resid.col(u), U_resid.col(u));
+      u_norm2[static_cast<size_t>(u)] = arma::dot(residual(u), residual(u));
     }
   }
 
@@ -1444,6 +1484,7 @@ Rcpp::List graph_eb_tau2_csr_cpp(
   std::vector<double> theta_pilot(static_cast<size_t>(V), NA_REAL);
   std::vector<double> v_pilot(static_cast<size_t>(V), 1.0);
   for (int u = 0; u < V; ++u) {
+    load_block(u, true);
     if (!valid[static_cast<size_t>(u)]) continue;
     const int p_start = row_ptr[u] - 1;
     const int p_end = row_ptr[u + 1] - 1;
@@ -1466,7 +1507,7 @@ Rcpp::List graph_eb_tau2_csr_cpp(
         const double dq = q_v - q_u;
         w *= std::exp(-(dq * dq) / (2.0 * 0.35 * 0.35));
         if (u_ok_res && u_norm2[static_cast<size_t>(v)] > 0.25) {
-          const double c_uv = std::max(-1.0, std::min(1.0, arma::dot(U_resid.col(u), U_resid.col(v))));
+          const double c_uv = std::max(-1.0, std::min(1.0, arma::dot(residual(u), residual(v))));
           if (c_uv < 0.0) {
             w *= std::exp(3.0 * c_uv);
           } else {
@@ -1507,6 +1548,7 @@ Rcpp::List graph_eb_tau2_csr_cpp(
   alpha_w.reserve(static_cast<size_t>(col_idx.size()));
 
   for (int u = 0; u < V; ++u) {
+    load_block(u, true);
     if (!valid[static_cast<size_t>(u)]) {
       alpha_rp[static_cast<size_t>(u + 1)] = static_cast<int>(alpha_ci.size()) + 1;
       continue;
@@ -1544,7 +1586,7 @@ Rcpp::List graph_eb_tau2_csr_cpp(
 
       double r2_uv = 0.0;
       if (u_ok_res && u_norm2[static_cast<size_t>(v)] > 0.25) {
-        const double c_uv = std::max(-1.0, std::min(1.0, arma::dot(U_resid.col(u), U_resid.col(v))));
+        const double c_uv = std::max(-1.0, std::min(1.0, arma::dot(residual(u), residual(v))));
         if (c_uv < 0.0) {
           w *= std::exp(3.0 * c_uv);
         } else {
@@ -1590,7 +1632,7 @@ Rcpp::List graph_eb_tau2_csr_cpp(
         const int va = nbrs[static_cast<size_t>(a)];
         if (u_norm2[static_cast<size_t>(va)] > 0.25) {
           Z_u.col(static_cast<arma::uword>(a)) =
-            std::sqrt(w_loc[static_cast<size_t>(a)]) * U_resid.col(static_cast<arma::uword>(va));
+            std::sqrt(w_loc[static_cast<size_t>(a)]) * residual(va);
         }
       }
       const arma::mat G_u = Z_u.t() * Z_u;

@@ -65,7 +65,7 @@ Notice the synergy in **Pathway B**: even when your final group hypothesis in St
 | **Step 2 deconvolution** | `scaling = "noise_sd"`, `lambda_mode = "auto"` (monotone SNR-stratified smoothing) | `scaling = "noise_sd"`, `lambda_mode = "auto"` (propagates per-voxel $\lambda_v$ into Step 4) |
 | **Step 3 / 4 epoch readout** | `aggregate_by_parcel = FALSE`, `restore_scale = TRUE`, `tau2_shrinkage = "graph_eb"` | `parcel_groups = ts$parcel_ids`, `restore_scale = TRUE`, `whiten_panel = TRUE`, `return_panel = TRUE` |
 | **Spatial smoothing of $\widehat{a}(t)$ or $\hat{\beta}$?** | **No.** Only cross-run HRF scores, REML noise $(\hat{\rho}, \log\hat{\sigma})$, smoothed task-$R^2$ tiers, and variance parameters $(\hat{\tau}_{\text{bio}}^2, \hat{\sigma}_{\text{res}}^2)$ pool across concordant neighbors | Aggregates continuous deconvolved series within each parcel using SNR-optimal `parcel_weights` and propagates spatial covariance via task-free `noise_innovations` |
-| **Volumetric NIfTI export** | `write_nifti_ts(stat_vec, file, reference = decon)` (uses carried `voxel_map` + `geometry` directly) | `backproject_medusa(coef_df, brain_mask = decon, ...)` (maps integer `atlas_value` parcels directly onto 3D/4D NIfTIs) |
+| **Volumetric NIfTI export** | `decon_epoch_regression(..., map_dir = ...)` (out-of-core whole-brain streaming) or `write_nifti_ts(stat_vec, file, reference = decon)` | `backproject_medusa(coef_df, brain_mask = decon, ...)` (maps integer `atlas_value` parcels directly onto 3D/4D NIfTIs) |
 
 ---
 
@@ -153,6 +153,10 @@ ep_vox <- decon_epoch_regression(
 lag0_vox <- subset(ep_vox$coefficients, lag == 0 & term == "rpe")
 t_vec    <- stats::setNames(lag0_vox$t_gls, lag0_vox$voxel)
 write_nifti_ts(t_vec, "sub-01_feedback_rpe_t_lag0.nii.gz", reference = decon, fill = NA_real_)
+
+# Tip (whole-brain 2 mm scale): pass map_dir = "maps/sub-01_feedback", block_size = 1024L
+# directly to decon_epoch_regression() to stream per-lag beta, se, and coverage NIfTIs
+# + manifest.csv out-of-core without holding dense trial-by-voxel epoch arrays in RAM.
 
 # Render axial brain map with Schaefer parcel outlines in ggbrain
 t1_nii    <- system.file("extdata", "mni_template_2009c_2mm.nii.gz", package = "ggbrain")

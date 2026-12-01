@@ -299,8 +299,8 @@ smooth_scalar_csr_cpp <- function(row_ptr, col_idx, dist, sigma_spatial, values,
     .Call(`_medusa_smooth_scalar_csr_cpp`, row_ptr, col_idx, dist, sigma_spatial, values, range_scale, group_ids, cross_parcel_weight)
 }
 
-graph_eb_tau2_csr_cpp <- function(row_ptr, col_idx, dist, sigma_spatial, theta_raw, d_eff, task_gate, U_resid, d_resid, group_ids, cross_parcel_weight) {
-    .Call(`_medusa_graph_eb_tau2_csr_cpp`, row_ptr, col_idx, dist, sigma_spatial, theta_raw, d_eff, task_gate, U_resid, d_resid, group_ids, cross_parcel_weight)
+graph_eb_tau2_csr_cpp <- function(row_ptr, col_idx, dist, sigma_spatial, theta_raw, d_eff, task_gate, U_resid, d_resid, group_ids, cross_parcel_weight, read_residuals = NULL, residual_rows = 0L, block_size = 1024L) {
+    .Call(`_medusa_graph_eb_tau2_csr_cpp`, row_ptr, col_idx, dist, sigma_spatial, theta_raw, d_eff, task_gate, U_resid, d_resid, group_ids, cross_parcel_weight, read_residuals, residual_rows, block_size)
 }
 
 moderate_scale_csr_cpp <- function(alpha_row_ptr, alpha_col_idx, alpha_w, kappa_minus, c_self_prior, scale_raw, d_eff, df_nom) {

@@ -791,8 +791,8 @@ BEGIN_RCPP
 END_RCPP
 }
 // graph_eb_tau2_csr_cpp
-Rcpp::List graph_eb_tau2_csr_cpp(const Rcpp::IntegerVector& row_ptr, const Rcpp::IntegerVector& col_idx, const Rcpp::NumericVector& dist, double sigma_spatial, const Rcpp::NumericVector& theta_raw, const Rcpp::NumericVector& d_eff, const Rcpp::NumericVector& task_gate, const arma::mat& U_resid, double d_resid, const Rcpp::IntegerVector& group_ids, double cross_parcel_weight);
-RcppExport SEXP _medusa_graph_eb_tau2_csr_cpp(SEXP row_ptrSEXP, SEXP col_idxSEXP, SEXP distSEXP, SEXP sigma_spatialSEXP, SEXP theta_rawSEXP, SEXP d_effSEXP, SEXP task_gateSEXP, SEXP U_residSEXP, SEXP d_residSEXP, SEXP group_idsSEXP, SEXP cross_parcel_weightSEXP) {
+Rcpp::List graph_eb_tau2_csr_cpp(const Rcpp::IntegerVector& row_ptr, const Rcpp::IntegerVector& col_idx, const Rcpp::NumericVector& dist, double sigma_spatial, const Rcpp::NumericVector& theta_raw, const Rcpp::NumericVector& d_eff, const Rcpp::NumericVector& task_gate, const arma::mat& U_resid, double d_resid, const Rcpp::IntegerVector& group_ids, double cross_parcel_weight, Rcpp::Nullable<Rcpp::Function> read_residuals, int residual_rows, int block_size);
+RcppExport SEXP _medusa_graph_eb_tau2_csr_cpp(SEXP row_ptrSEXP, SEXP col_idxSEXP, SEXP distSEXP, SEXP sigma_spatialSEXP, SEXP theta_rawSEXP, SEXP d_effSEXP, SEXP task_gateSEXP, SEXP U_residSEXP, SEXP d_residSEXP, SEXP group_idsSEXP, SEXP cross_parcel_weightSEXP, SEXP read_residualsSEXP, SEXP residual_rowsSEXP, SEXP block_sizeSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -807,7 +807,10 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< double >::type d_resid(d_residSEXP);
     Rcpp::traits::input_parameter< const Rcpp::IntegerVector& >::type group_ids(group_idsSEXP);
     Rcpp::traits::input_parameter< double >::type cross_parcel_weight(cross_parcel_weightSEXP);
-    rcpp_result_gen = Rcpp::wrap(graph_eb_tau2_csr_cpp(row_ptr, col_idx, dist, sigma_spatial, theta_raw, d_eff, task_gate, U_resid, d_resid, group_ids, cross_parcel_weight));
+    Rcpp::traits::input_parameter< Rcpp::Nullable<Rcpp::Function> >::type read_residuals(read_residualsSEXP);
+    Rcpp::traits::input_parameter< int >::type residual_rows(residual_rowsSEXP);
+    Rcpp::traits::input_parameter< int >::type block_size(block_sizeSEXP);
+    rcpp_result_gen = Rcpp::wrap(graph_eb_tau2_csr_cpp(row_ptr, col_idx, dist, sigma_spatial, theta_raw, d_eff, task_gate, U_resid, d_resid, group_ids, cross_parcel_weight, read_residuals, residual_rows, block_size));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -873,7 +876,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_medusa_csr_quad_cor_cpp", (DL_FUNC) &_medusa_csr_quad_cor_cpp, 13},
     {"_medusa_csr_hrf_graph_pool_cpp", (DL_FUNC) &_medusa_csr_hrf_graph_pool_cpp, 29},
     {"_medusa_smooth_scalar_csr_cpp", (DL_FUNC) &_medusa_smooth_scalar_csr_cpp, 8},
-    {"_medusa_graph_eb_tau2_csr_cpp", (DL_FUNC) &_medusa_graph_eb_tau2_csr_cpp, 11},
+    {"_medusa_graph_eb_tau2_csr_cpp", (DL_FUNC) &_medusa_graph_eb_tau2_csr_cpp, 14},
     {"_medusa_moderate_scale_csr_cpp", (DL_FUNC) &_medusa_moderate_scale_csr_cpp, 8},
     {NULL, NULL, 0}
 };

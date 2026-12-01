@@ -1823,12 +1823,26 @@ eb_moderate_scale_global_r <- function(scale_raw, d_eff, df_nom, eb_fit) {
 #'   \code{"auto"} (default; automatically selects direct \code{"forward"}
 #'   multiphase BOLD-space estimation when \code{source_model = "duration"} at a
 #'   single onset-locked lag \code{lags = 0} with observed BOLD series available,
-#'   and uses \code{"deconvolved"} for multi-lag trajectories, off-onset lags, or
-#'   impulse/window readouts), \code{"deconvolved"} (continuous Stage-2
-#'   deconvolved activity readout with resolution de-mixing), or \code{"forward"}
-#'   (alias \code{"bold"}; direct prewhitened BOLD-space multiphase forward
-#'   operator and Woodbury random-effect GLS using Step-1 regional HRFs,
-#'   scrubbing, and parcel precision weights).
+#'   and uses \code{"deconvolved"} for multi-lag trajectories, off-onset lags,
+#'   impulse/window readouts, or \code{map_dir}), \code{"deconvolved"}
+#'   (continuous Stage-2 deconvolved activity readout with resolution de-mixing),
+#'   or \code{"forward"} (alias \code{"bold"}; direct prewhitened BOLD-space
+#'   multiphase forward operator and Woodbury random-effect GLS using Step-1
+#'   regional HRFs, scrubbing, and parcel precision weights).
+#' @param map_dir Optional new output directory for voxelwise coefficient-only
+#'   regression. Requires numeric predictors and NIfTI geometry. Writes one 3D
+#'   beta, standard error and coverage (number of usable target trials for a
+#'   finite estimate, zero elsewhere) image per term and lag, plus manifest.csv.
+#'   Uses the same weighting as the tabular coefficient path. Returns a list
+#'   with map_dir and maps (manifest with filenames relative to map_dir).
+#'   Trial readouts use temporary disk space of approximately 24 bytes per
+#'   voxel/trial/lag. Graph EB and scale moderation use the full voxel graph
+#'   once per lag. Residual blocks include every graph neighbor and use an
+#'   additional 8 bytes per voxel/trial on disk for the active lag. Demixing
+#'   tuning uses all voxels in each operator stratum. Panel, epoch, parcel and
+#'   connectivity outputs are incompatible with map mode.
+#' @param block_size Maximum number of contiguous voxel columns per regression
+#'   read block in map mode (default 1024).
 #' @param keep_sem_operators Logical; if \code{TRUE} (default), retains per-run
 #'   frame-by-trial readout operators (\code{U_strata} and compact
 #'   \code{V_obs_spec}) inside \code{shared_error_model} for exact operator-mode
@@ -1836,7 +1850,8 @@ eb_moderate_scale_global_r <- function(scale_raw, d_eff, df_nom, eb_fit) {
 #'   \code{\link{aggregate_decon_panel}}. Set \code{FALSE} in batch jobs that
 #'   only persist tabular \code{panel}/\code{coefficients} outputs to release
 #'   operator matrices immediately after Stage-3 factor embedding.
-#' @return A list with \code{coefficients} (per voxel/parcel, lag, and predictor
+#' @return With \code{map_dir}, a list containing the output directory and map manifest.
+#'   Otherwise a list with \code{coefficients} (per voxel/parcel, lag, and predictor
 #'   term), \code{summary} (averaged across usable units per lag and term),
 #'   optional \code{epochs}, optional \code{panel}, \code{lag_resolution},
 #'   \code{lag_error_cor}, \code{unit_error_cor}, \code{shared_error_model}
@@ -1965,8 +1980,38 @@ decon_epoch_regression <- function(
   bold = NULL,
   other_event_model = c("auto", "trial", "condition"),
   estimation = c("auto", "deconvolved", "forward"),
-  keep_sem_operators = TRUE
+  keep_sem_operators = TRUE,
+  map_dir = NULL,
+  block_size = 1024L
 ) {
+  map_mode <- !is.null(map_dir)
+  if (map_mode) {
+    checkmate::assert_string(map_dir, min.chars = 1L)
+    checkmate::assert_int(block_size, lower = 1L)
+    map_dir_clean <- sub("/+$", "", map_dir)
+    if (!nzchar(map_dir_clean) || map_dir_clean %in% c(".", "..")) {
+      stop("map_dir must name a new output directory")
+    }
+    map_dir <- map_dir_clean
+    if (is.null(covariates) || isTRUE(return_panel) || isTRUE(return_epochs) ||
+        isTRUE(whiten_panel) || isTRUE(aggregate_by_parcel) || !is.null(parcel_groups)) {
+      stop("map_dir requires covariates and voxelwise coefficient-only output")
+    }
+    if (!missing(shared_error_method) && !identical(shared_error_method, "none")) {
+      stop("map_dir requires shared_error_method = 'none'")
+    }
+    shared_error_method <- "none"
+    if (file.exists(map_dir)) stop("Map output already exists: ", map_dir)
+    if (is.null(deconvolution$geometry) && is.null(deconvolution$hrf_fit$geometry)) {
+      stop("map_dir requires deconvolution with NIfTI geometry")
+    }
+    parent <- dirname(map_dir)
+    if (!dir.exists(parent) && !dir.create(parent, recursive = TRUE)) stop("Cannot create ", parent)
+    stage <- tempfile(".medusa-maps-", tmpdir = parent)
+    scratch <- tempfile("medusa-epochs-")
+    on.exit(unlink(c(scratch, stage), recursive = TRUE), add = TRUE)
+    if (!dir.create(stage) || !dir.create(scratch)) stop("Cannot create epoch map working directories")
+  }
   direct_hrf_input <- inherits(deconvolution, "crossrun_hrf")
   if (direct_hrf_input) {
     if (is.null(bold)) {
@@ -2298,7 +2343,7 @@ decon_epoch_regression <- function(
   n_lags <- length(lags)
   tr <- fit$settings$tr
 
-  has_all_bold_obs <- all(vapply(seq_len(n_runs), function(r) {
+  has_all_bold_obs <- !map_mode && all(vapply(seq_len(n_runs), function(r) {
     n_r <- fit$n_time[r]
     mask_r <- if (settings$observation_mask == "fit") fit$specification$valid_rows[[r]] else rep(TRUE, n_r)
     m_r <- sum(!is.na(mask_r) & mask_r)
@@ -2312,6 +2357,9 @@ decon_epoch_regression <- function(
   }, logical(1L)))
 
   if (identical(estimation, "forward")) {
+    if (map_mode) {
+      stop("estimation = 'forward' is not supported with map_dir; use estimation = 'deconvolved'.", call. = FALSE)
+    }
     if (n_lags != 1L) {
       stop("estimation = 'forward' models single-epoch responses (length(lags) == 1); use estimation = 'auto' or 'deconvolved' for multi-lag trajectories.", call. = FALSE)
     }
@@ -2321,8 +2369,8 @@ decon_epoch_regression <- function(
     estimation_used <- "forward"
   } else if (identical(estimation, "auto")) {
     if (direct_hrf_input) {
-      if (n_lags != 1L) {
-        stop("Passing an estimate_crossrun_hrf() object directly requires length(lags) == 1; run deconvolve_crossrun_hrf() first for multi-lag trajectories.", call. = FALSE)
+      if (map_mode || n_lags != 1L) {
+        stop("Passing an estimate_crossrun_hrf() object directly requires length(lags) == 1 without map_dir; run deconvolve_crossrun_hrf() first for multi-lag trajectories or map_dir.", call. = FALSE)
       }
       estimation_used <- "forward"
     } else if (identical(source_model, "duration") && n_lags == 1L && abs(lags[1L]) <= 1e-6 &&
@@ -2476,6 +2524,7 @@ decon_epoch_regression <- function(
     }
   }
 
+  if (map_mode && !n_terms) stop("Map output requires at least one predictor")
   total_trials <- sum(target_counts)
   raw_epochs <- demixed_epochs <- se_raw_epochs <- se_demixed_epochs <- vector("list", n_lags)
   pw_epochs <- pw_cohort_epochs <- pw_op_epochs <- pw_raw_epochs <- error_ac1_epochs <- tau2_bio_epochs <- vector("list", n_lags)
@@ -2492,6 +2541,13 @@ decon_epoch_regression <- function(
   }
   names(V_demix_blocks) <- lag_names
   for (li in seq_len(n_lags)) {
+    if (map_mode) {
+      raw_epochs[[li]] <- epoch_scratch_matrix(scratch, total_trials, n_units, block_size)
+      demixed_epochs[[li]] <- epoch_scratch_matrix(scratch, total_trials, n_units, block_size)
+      se_demixed_epochs[[li]] <- epoch_scratch_matrix(scratch, total_trials, n_units, block_size)
+      V_demix_blocks[[li]] <- stats::setNames(vector("list", n_runs), fit$run_ids)
+      next
+    }
     na_mat <- matrix(NA_real_, total_trials, n_units, dimnames = list(NULL, unit_ids))
     raw_epochs[[li]] <- na_mat
     demixed_epochs[[li]] <- na_mat
@@ -2532,12 +2588,12 @@ decon_epoch_regression <- function(
   stratum_map <- vector("list", n_runs)
   sig_eff_mat <- matrix(NA_real_, n_runs, n_units, dimnames = list(fit$run_ids, unit_ids))
   center_obs <- !identical(settings$scaling, "none")
-  lag_cov_accum <- stats::setNames(
+  lag_cov_accum <- if (!map_mode) stats::setNames(
     replicate(n_units, matrix(0, n_lags, n_lags), simplify = FALSE),
     unit_ids
   )
   lag_cov_trials <- integer(n_units)
-  lag_res_accum <- stats::setNames(
+  lag_res_accum <- if (!map_mode) stats::setNames(
     replicate(n_units, matrix(0, n_lags, n_lags), simplify = FALSE),
     unit_ids
   )
@@ -2567,8 +2623,8 @@ decon_epoch_regression <- function(
   need_crossrun_haus <- !is_forward_est && (n_runs >= 2L) && identical(other_model_eff, "auto") &&
     isTRUE(demix_other_events) && (n_terms > 0L) && any(lengths(other_idx_list) > 0L)
   gamma_haus_override <- NULL
-  ident_accum <- if (n_terms > 0L) array(0.0, dim = c(n_lags, n_terms, n_units)) else NULL
-  ident_weight <- if (n_terms > 0L) array(0.0, dim = c(n_lags, n_terms, n_units)) else NULL
+  ident_accum <- if (n_terms > 0L && !map_mode) array(0.0, dim = c(n_lags, n_terms, n_units)) else NULL
+  ident_weight <- if (n_terms > 0L && !map_mode) array(0.0, dim = c(n_lags, n_terms, n_units)) else NULL
   fwd_gls_info <- if (is_forward_est && n_terms > 0L) replicate(n_units, matrix(0.0, n_terms, n_terms), simplify = FALSE) else NULL
   fwd_gls_rhs <- if (is_forward_est && n_terms > 0L) replicate(n_units, numeric(n_terms), simplify = FALSE) else NULL
   fwd_gls_yVy <- if (is_forward_est && n_terms > 0L) numeric(n_units) else NULL
@@ -2585,7 +2641,7 @@ decon_epoch_regression <- function(
       }
       stratum_map <- vector("list", n_runs)
       sig_eff_mat[] <- NA_real_
-      for (u_i in seq_len(n_units)) {
+      if (!map_mode) for (u_i in seq_len(n_units)) {
         lag_cov_accum[[u_i]][] <- 0
         lag_res_accum[[u_i]][] <- 0
       }
@@ -2677,7 +2733,7 @@ decon_epoch_regression <- function(
     sig_eff_r <- if (isTRUE(restore_scale)) noise_sd_r else (noise_sd_r / div_r)
     sig_eff_r[!is.finite(sig_eff_r) | sig_eff_r <= 0] <- 1
 
-    if (!is_forward_est && !is.null(act_r) && isTRUE(restore_scale) && !isTRUE(aggregate_by_parcel)) {
+    if (!is_forward_est && !is.null(act_r) && !map_mode && isTRUE(restore_scale) && !isTRUE(aggregate_by_parcel)) {
       act_r[, valid] <- sweep(act_r[, valid, drop = FALSE], 2L, div_r[valid], "*")
     }
 
@@ -2939,19 +2995,28 @@ decon_epoch_regression <- function(
         S_lags
       }
 
-      for (li in seq_len(n_lags)) {
-        raw_epochs[[li]][row_span, valid] <- S_lags[[li]] %*% act_r[, valid, drop = FALSE]
-        demixed_epochs[[li]][row_span, valid] <- S_lags_model[[li]] %*% act_r[, valid, drop = FALSE]
+      activity_columns <- function(cols) {
+        values <- act_r[, cols, drop = FALSE]
+        if (map_mode && restore_scale) sweep(values, 2L, div_r[cols], "*") else values
+      }
+      valid_cols <- which(valid)
+      readout_blocks <- if (map_mode) split(valid_cols, (seq_along(valid_cols) - 1L) %/% block_size) else list(valid_cols)
+      for (cols in readout_blocks) {
+        activity_block <- activity_columns(cols)
+        for (li in seq_len(n_lags)) {
+          raw_epochs[[li]][row_span, cols] <- S_lags[[li]] %*% activity_block
+          demixed_epochs[[li]][row_span, cols] <- S_lags_model[[li]] %*% activity_block
+        }
       }
     } else {
       S_all_0 <- NULL
       S_lags <- NULL
       S_lags_model <- NULL
+      activity_columns <- function(cols) NULL
     }
 
     if (is_auto_demix_ridge && demix_target_trials && sum(valid) >= 2L) {
       li_dr <- which.min(abs(lags))[1L]
-      Y_dr <- if (!is_forward_est) demixed_epochs[[li_dr]][row_span, , drop = FALSE] else NULL
       for (bk_dr in unique(keys[valid])) {
         v_bk <- which(keys == bk_dr & valid)
         if (length(v_bk) <= 1L) next
@@ -2966,17 +3031,9 @@ decon_epoch_regression <- function(
             keys[v_bk] <- paste0(keys[v_bk], "|dr:", tier)
           }
         } else {
-          Y_bk <- Y_dr[, v_bk, drop = FALSE]
-          ok_r_bk <- rowSums(!is.finite(Y_bk)) == 0L
-          if (sum(ok_r_bk) >= 5L) {
-            Yb_c <- sweep(Y_bk[ok_r_bk, , drop = FALSE], 2L, colMeans(Y_bk[ok_r_bk, , drop = FALSE]), "-")
-            s2_bk <- pmax(sig_eff_r[v_bk]^2, 1e-16)
-            d1_bk <- Yb_c[-1L, , drop = FALSE] - Yb_c[-nrow(Yb_c), , drop = FALSE]
-            snr_f <- log1p(pmax(0.0, (colSums(Yb_c * Yb_c) + 1.5 * colSums(d1_bk * d1_bk)) / s2_bk))
-            rk_f <- rank(snr_f, ties.method = "first")
-            tier_f <- pmin(4L, pmax(1L, as.integer(ceiling(4.0 * rk_f / length(v_bk)))))
-            keys[v_bk] <- paste0(keys[v_bk], "|dr:", tier_f)
-          }
+          tier <- epoch_demix_snr_tiers(demixed_epochs[[li_dr]], row_span, v_bk,
+                                       sig_eff_r[v_bk], if (map_mode) block_size else length(v_bk))
+          if (!is.null(tier)) keys[v_bk] <- paste0(keys[v_bk], "|dr:", tier)
         }
       }
       stratum_map[[r]] <- keys
@@ -2984,6 +3041,16 @@ decon_epoch_regression <- function(
 
     U_ref_by_key <- if (!is.null(Z_unit_r)) list() else NULL
     u_skeys_r <- unique(keys[valid])
+    stratum_columns <- unname(split(which(valid), factor(keys[valid], levels = u_skeys_r)))
+    # Fixed operators apply independently to column blocks. Adaptive ridge
+    # and the non-target screen must see every member of the original stratum.
+    adaptive_other <- demix_other_events && length(o_idx) > 0L && identical(other_model_eff, "auto")
+    if (map_mode && !(is_auto_demix_ridge && demix_target_trials) && !adaptive_other) {
+      stratum_columns <- do.call(c, lapply(stratum_columns, function(cols) {
+        split(cols, (seq_along(cols) - 1L) %/% block_size)
+      }))
+      u_skeys_r <- vapply(stratum_columns, function(cols) keys[cols[1L]], character(1))
+    }
     n_si_r <- length(u_skeys_r)
     stratum_specs_r <- vector("list", n_si_r)
     b_demix_env_r <- new.env(parent = emptyenv(), size = max(1L, n_si_r))
@@ -3065,7 +3132,8 @@ decon_epoch_regression <- function(
     for (si_r in seq_len(n_si_r)) {
       key <- u_skeys_r[si_r]
       base_key <- sub("\\|(dr|gam):.*$", "", key)
-      voxels <- which(keys == key & valid)
+      voxels <- stratum_columns[[si_r]]
+      activity_block <- activity_columns(voxels)
       ar <- get_unit_ar(voxels[1L])
       hrf_k <- get_unit_kernel(voxels[1L])
       lam_k <- get_unit_lambda(voxels[1L])
@@ -3092,7 +3160,7 @@ decon_epoch_regression <- function(
         )
         raw_epochs[[1L]][row_span, voxels] <- fwd_res$Y_raw
         demixed_epochs[[1L]][row_span, voxels] <- fwd_res$Y_demix
-        if (any(fwd_res$ok_raw) && !is.null(fwd_res$d_raw_unit)) {
+        if (!map_mode && any(fwd_res$ok_raw) && !is.null(fwd_res$d_raw_unit)) {
           se_raw_epochs[[1L]][row_span[fwd_res$ok_raw], voxels] <- outer(fwd_res$d_raw_unit, sig_eff_r[voxels])
         }
         if (is.finite(fwd_res$mean_gain)) {
@@ -3312,7 +3380,7 @@ decon_epoch_regression <- function(
           if (df_o_nom >= 3L) {
             w_v <- 1.0 / pmax(sig_eff_r[voxels]^2, 1e-12)
             w_v <- w_v / sum(w_v)
-            a_bar <- as.numeric(act_r[, voxels, drop = FALSE] %*% w_v)
+            a_bar <- as.numeric(activity_block %*% w_v)
             sig2_bar <- if (!is.null(Z_unit_r) && ncol(Z_unit_r) >= max(voxels)) {
               sum(as.numeric(Z_unit_r[, voxels, drop = FALSE] %*% (w_v * sig_eff_r[voxels]))^2)
             } else if (!isTRUE(aggregate_by_parcel) && has_z_vox && ncol(Z_vox_r) >= max(voxels)) {
@@ -3485,7 +3553,7 @@ decon_epoch_regression <- function(
                         haus_df2[vi_h] <- haus_df2[vi_h] + df2_cov
                       }
                     } else {
-                      L_vox <- L_vox_op %*% act_r[, voxels, drop = FALSE]
+                      L_vox <- L_vox_op %*% activity_block
                       Num_vox <- crossprod(X_r_c, L_vox)
                       B_vox <- XtX_inv_c %*% Num_vox
                       Res_vox <- L_vox - X_r_c %*% B_vox
@@ -3536,7 +3604,7 @@ decon_epoch_regression <- function(
       L_other <- if (!is.null(L_joint)) L_joint$L_other else NULL
       L_target_0 <- if (!is.null(L_joint)) L_joint$L_target_0 else NULL
       a_other_hat <- if (!is.null(L_other)) {
-        L_other %*% act_r[, voxels, drop = FALSE]
+        L_other %*% activity_block
       } else {
         NULL
       }
@@ -3559,7 +3627,7 @@ decon_epoch_regression <- function(
         ok_0 <- (rowSums(!is.finite(S_0)) == 0L) & is.finite(obs_frac_0) & (obs_frac_0 >= 0.20)
         if (any(ok_0)) {
           DG_target_0_sum <- rowSums(fw_0$DG_cent[, ok_0, drop = FALSE])
-          Y_0 <- S_0[ok_0, , drop = FALSE] %*% act_r[, voxels, drop = FALSE]
+          Y_0 <- S_0[ok_0, , drop = FALSE] %*% activity_block
           S_clean_0 <- S_0[ok_0, , drop = FALSE]
           if (!is.null(L_other)) {
             R_other_0 <- S_0[ok_0, , drop = FALSE] %*% DG_all_0[, o_idx, drop = FALSE]
@@ -3589,7 +3657,7 @@ decon_epoch_regression <- function(
         # Raw readout operator error variance
         S_raw_l <- S_lags[[li]]
         ok_raw <- rowSums(!is.finite(S_raw_l)) == 0L
-        if (any(ok_raw)) {
+        if (!map_mode && any(ok_raw)) {
           m_raw <- sum(ok_raw)
           B_raw <- S_raw_l[ok_raw, , drop = FALSE] %*% operator
           V_raw <- compute_ar1_operator_cov(
@@ -3683,7 +3751,7 @@ decon_epoch_regression <- function(
           if (n_lags == 1L && (source_model %in% c("impulse", "duration")) && !isTRUE(demix_within_trial) &&
               abs(lags[li]) <= 1e-6 && !is.null(L_target_0)) {
             L_t0_ok <- L_target_0[ok_tau, , drop = FALSE]
-            Y_clean[ok_tau, ] <- L_t0_ok %*% act_r[, voxels, drop = FALSE]
+            Y_clean[ok_tau, ] <- L_t0_ok %*% activity_block
             M_act_tau <- L_t0_ok
             B_demix_tau <- L_t0_ok %*% operator
           } else if (n_lags == 1L && (source_model %in% c("impulse", "duration")) && !isTRUE(demix_within_trial) &&
@@ -3704,7 +3772,7 @@ decon_epoch_regression <- function(
             M_cd_tau <- G_gain_cd %*% (dem_cd_0b$W %*% S_cd_0b)
             L_t0_ok <- L_joint$L_target_trial[ok_tau, , drop = FALSE]
             M_act_tau <- (1.0 - gamma_oth) * M_cd_tau + gamma_oth * L_t0_ok
-            Y_clean[ok_tau, ] <- M_act_tau %*% act_r[, voxels, drop = FALSE]
+            Y_clean[ok_tau, ] <- M_act_tau %*% activity_block
             B_demix_tau <- M_act_tau %*% operator
           } else {
             Y_sub <- Y_clean[ok_tau, , drop = FALSE]
@@ -3791,7 +3859,7 @@ decon_epoch_regression <- function(
       # Cross-lag point-spread resolution matrix C_sym and optional within-trial de-mixing
       ok_common <- NULL
       m_common <- 0L
-      if (n_lags >= 2L) {
+      if (n_lags >= 2L && (!map_mode || demix_within_trial)) {
         has_all_lags <- all(vapply(ok_tau_list, function(x) !is.null(x) && length(x) == m_target, logical(1L)))
         if (has_all_lags) {
           ok_common <- Reduce("&", ok_tau_list)
@@ -3810,7 +3878,7 @@ decon_epoch_regression <- function(
             D_inv_sqrt <- diag(1 / sqrt(d_lag), n_lags)
             C_lag <- D_inv_sqrt %*% K_lag %*% D_inv_sqrt
             C_sym <- 0.5 * (C_lag + t(C_lag))
-            for (vi in voxels) {
+            if (!map_mode) for (vi in voxels) {
               lag_res_accum[[vi]] <- lag_res_accum[[vi]] + m_common * C_sym
               lag_res_trials[vi] <- lag_res_trials[vi] + m_common
             }
@@ -3821,7 +3889,7 @@ decon_epoch_regression <- function(
               idx_common <- which(ok_common)
               Q_c <- diag(m_common) - matrix(1.0 / m_common, m_common, m_common)
               tw_wt <- get_stratum_T_whiten()
-              act_sub_wt <- act_r[, voxels, drop = FALSE]
+              act_sub_wt <- activity_block
 
               # 1. Remove ITI-varying cross-trial/cross-lag baseline spillover on sparse causal multi-lag grids
               #    using the joint GLS lag-mean estimator (e.g., Trial(i+1, 0s) mean landing at Trial(i, +4s)).
@@ -3968,15 +4036,13 @@ decon_epoch_regression <- function(
       }
       }
 
-      assign(as.character(si_r), B_demix_list, envir = b_demix_env_r)
-      stratum_specs_r[[si_r]] <- list(
-        kernel = hrf_k,
-        ar = ar,
-        lambda = lam_k,
-        mix = mix_spec,
-        ok_tau_list = ok_tau_list,
-        B_demix_list = NULL
-      )
+      if (!map_mode) {
+        assign(as.character(si_r), B_demix_list, envir = b_demix_env_r)
+        stratum_specs_r[[si_r]] <- list(
+          kernel = hrf_k, ar = ar, lambda = lam_k, mix = mix_spec,
+          ok_tau_list = ok_tau_list, B_demix_list = NULL
+        )
+      }
 
       U_demix_list <- vector("list", n_lags)
       for (li in seq_len(n_lags)) {
@@ -4039,7 +4105,7 @@ decon_epoch_regression <- function(
         } else {
           ac1_vec <- 0
         }
-        error_ac1_epochs[[li]][row_span[ok_tau], voxels] <- matrix(ac1_vec, nrow = m_ok, ncol = length(voxels))
+        if (!map_mode) error_ac1_epochs[[li]][row_span[ok_tau], voxels] <- matrix(ac1_vec, nrow = m_ok, ncol = length(voxels))
         V_demix_blocks[[li]][[r]][[key]] <- list(
           ok_tau = ok_tau,
           V_raw = V_demix,
@@ -4051,7 +4117,7 @@ decon_epoch_regression <- function(
       }
 
       # Exact L x L cross-lag trial error covariance across lags in a single BLAS crossprod
-      if (n_lags >= 2L && m_common >= 2L && !any(vapply(U_demix_list, is.null, logical(1L)))) {
+      if (!map_mode && n_lags >= 2L && m_common >= 2L && !any(vapply(U_demix_list, is.null, logical(1L)))) {
         n_obs_u <- nrow(U_demix_list[[1L]])
         U_lag_mat <- matrix(0, n_obs_u * m_common, n_lags)
         for (li in seq_len(n_lags)) {
@@ -4140,7 +4206,7 @@ decon_epoch_regression <- function(
       unit_err_df_tot <- unit_err_df_tot + w_df_r
     }
 
-    if (length(u_skeys_r) > 0L) {
+    if (!map_mode && length(u_skeys_r) > 0L) {
       s_idx_u <- match(keys, u_skeys_r)
       s_idx_u[!valid] <- NA_integer_
       run_stratum_ops[[r]] <- list(
@@ -4160,7 +4226,7 @@ decon_epoch_regression <- function(
     subkeys_by_si <- NULL
     subkey_use_cnt <- NULL
     subkey_last_si <- NULL
-    act_r <- Y_work_r <- y_obs_run_r <- NULL
+    activity_block <- act_r <- Y_work_r <- y_obs_run_r <- NULL
     if (isTRUE(aggregate_by_parcel)) act_parcel_r <- NULL
     Z_vox_r <- NULL
     Z_unit_r <- NULL
@@ -4357,7 +4423,8 @@ decon_epoch_regression <- function(
     }
   }
 
-  n_coef_alloc <- n_lags * n_units * max(1L, n_terms)
+  map_manifest <- vector("list", n_lags)
+  n_coef_alloc <- if (map_mode) 0L else n_lags * n_units * max(1L, n_terms)
   cf_voxel <- character(n_coef_alloc)
   cf_lag <- rep(NA_real_, n_coef_alloc)
   cf_term <- rep(NA_character_, n_coef_alloc)
@@ -4394,16 +4461,18 @@ decon_epoch_regression <- function(
   } else NULL
 
   for (li in seq_len(n_lags)) {
-    Y_raw_lag <- raw_epochs[[li]]
-    Y_demix_lag <- demixed_epochs[[li]]
-    # Center epoch readouts within each run to eliminate run baseline offsets
-    for (r in seq_len(n_runs)) {
-      rs <- starts[r]:ends[r]
-      Y_raw_lag[rs, ] <- sweep(Y_raw_lag[rs, , drop = FALSE], 2L,
-        colMeans(Y_raw_lag[rs, , drop = FALSE], na.rm = TRUE), "-")
-      Y_demix_lag[rs, ] <- sweep(Y_demix_lag[rs, , drop = FALSE], 2L,
-        colMeans(Y_demix_lag[rs, , drop = FALSE], na.rm = TRUE), "-")
+    # Retain uncentered observations for the within-run weighted fits.
+    read_block <- function(first) {
+      epoch_load_map_block(first, block_size, n_units, raw_epochs[[li]], demixed_epochs[[li]],
+                           se_demixed_epochs[[li]], starts, ends)
     }
+    block <- if (!map_mode) {
+      list(first = 1L, last = n_units, original = demixed_epochs[[li]],
+           raw = epoch_center_runs(raw_epochs[[li]], starts, ends),
+           demixed = epoch_center_runs(demixed_epochs[[li]], starts, ends),
+           se = se_demixed_epochs[[li]])
+    }
+    block_end <- if (map_mode) 0L else n_units
 
     # Stratum-level unit-variance covariance/design cache per run at this lag
     tpl_cache <- lapply(seq_len(n_runs), function(r) new.env(parent = emptyenv()))
@@ -4540,32 +4609,47 @@ decon_epoch_regression <- function(
     u_beta_unw <- if (n_terms > 0L) matrix(NA_real_, n_terms, n_units) else NULL
     u_ss_resid_unw <- if (n_terms > 0L) rep(NA_real_, n_units) else NULL
     u_xtx_inv_tilde <- if (n_terms > 0L) vector("list", n_units) else NULL
-    U_resid_mat <- if (!identical(eff_tau2_shrinkage, "none")) {
-      matrix(0.0, total_trials, n_units)
+    collect_residuals <- !identical(eff_tau2_shrinkage, "none")
+    blocked_graph <- map_mode && identical(eff_tau2_shrinkage, "graph_eb")
+    U_resid_mat <- if (collect_residuals && !blocked_graph) matrix(0, total_trials, n_units)
+    if (blocked_graph) {
+      residual_store <- epoch_scratch_matrix(scratch, total_trials, n_units, block_size)
+      # The graph reader may request neighbors on either side of any block.
+      read_residuals <- function(cols) residual_store[, cols, drop = FALSE]
     } else {
-      NULL
+      read_residuals <- NULL
     }
 
     # Pass A: Per-unit raw method-of-moments tau2_raw, OLS slopes, and unit residuals
     for (vi in seq_len(n_units)) {
-      y_raw_v <- Y_raw_lag[, vi]
-      y_dem_v <- Y_demix_lag[, vi]
-      s_raw_v <- se_raw_epochs[[li]][, vi]
-      s_dem_v <- se_demixed_epochs[[li]][, vi]
-      s2_raw_v <- s_raw_v * s_raw_v
+      if (vi > block_end) {
+        if (blocked_graph && block_end > 0L) residual_store[, block$first:block_end] <- residual_block
+        block <- read_block(vi)
+        block_end <- block$last
+        if (blocked_graph) residual_block <- matrix(0, total_trials, ncol(block$raw))
+      }
+      j <- vi - block$first + 1L
+      y_raw_v <- block$raw[, j]
+      y_dem_v <- block$demixed[, j]
+      original_v <- block$original[, j]
+      s_dem_v <- block$se[, j]
       s2_dem_v <- s_dem_v * s_dem_v
 
       ok_s_dem <- is.finite(s2_dem_v) & (s2_dem_v > 0)
-      if (any(ok_s_dem)) {
-        floor_op <- 0.10 * stats::median(s2_dem_v[ok_s_dem])
-        w_op_vec <- 1 / (floor_op + s2_dem_v[ok_s_dem])
-        pw_op_epochs[[li]][ok_s_dem, vi] <- w_op_vec / mean(w_op_vec)
-      }
-      ok_s_raw <- is.finite(s2_raw_v) & (s2_raw_v > 0)
-      if (any(ok_s_raw)) {
-        floor_raw <- 0.10 * stats::median(s2_raw_v[ok_s_raw])
-        w_raw_vec <- 1 / (floor_raw + s2_raw_v[ok_s_raw])
-        pw_raw_epochs[[li]][ok_s_raw, vi] <- w_raw_vec / mean(w_raw_vec)
+      if (!map_mode) {
+        s2_raw_v <- se_raw_epochs[[li]][, vi]^2
+        if (any(ok_s_dem)) {
+          floor_op <- 0.10 * stats::median(s2_dem_v[ok_s_dem])
+          w_op_vec <- 1 / (floor_op + s2_dem_v[ok_s_dem])
+          pw_op_epochs[[li]][ok_s_dem, vi] <- w_op_vec / mean(w_op_vec)
+        }
+        ok_s_raw <- is.finite(s2_raw_v) & (s2_raw_v > 0)
+        if (any(ok_s_raw)) {
+          floor_raw <- 0.10 * stats::median(s2_raw_v[ok_s_raw])
+          w_raw_vec <- 1 / (floor_raw + s2_raw_v[ok_s_raw])
+          pw_raw_epochs[[li]][ok_s_raw, vi] <- w_raw_vec / mean(w_raw_vec)
+        }
+
       }
 
       ok_v <- if (n_terms > 0L) {
@@ -4576,14 +4660,14 @@ decon_epoch_regression <- function(
       n_ok <- sum(ok_v)
       u_n_ok[vi] <- n_ok
       mean_se_v <- if (any(ok_s_dem)) mean(s_dem_v[ok_s_dem]) else NA_real_
-      ac1_v <- error_ac1_epochs[[li]][, vi]
+      ac1_v <- if (!map_mode) error_ac1_epochs[[li]][, vi]
       mean_ac1_v <- if (any(is.finite(ac1_v))) mean(ac1_v[is.finite(ac1_v) & ac1_v != 0]) else NA_real_
       if (!is.finite(mean_ac1_v)) mean_ac1_v <- 0
       u_mean_se[vi] <- mean_se_v
       u_mean_ac1[vi] <- mean_ac1_v
 
       if (n_ok <= n_terms + 2L) {
-        if (any(ok_s_dem)) {
+        if (!map_mode && any(ok_s_dem)) {
           pw_epochs[[li]][ok_s_dem, vi] <- pw_op_epochs[[li]][ok_s_dem, vi]
           fl_c <- 0.10 * stats::median(s2_dem_v[ok_s_dem])
           pw_cohort_epochs[[li]][ok_s_dem, vi] <- 1 / (fl_c + s2_dem_v[ok_s_dem])
@@ -4604,7 +4688,7 @@ decon_epoch_regression <- function(
       exp_diff_Om <- 0.0
       exp_diff_M2 <- 0.0
       n_runs_active <- 0L
-      u_marg_vec <- if (!is.null(U_resid_mat) && identical(eff_tau2_mode, "marginal")) {
+      u_marg_vec <- if (collect_residuals && identical(eff_tau2_mode, "marginal")) {
         numeric(total_trials)
       } else {
         NULL
@@ -4628,7 +4712,7 @@ decon_epoch_regression <- function(
           normF2_Omega_cent <- normF2_Omega_cent + (s2_eff_rv * s2_eff_rv) * tpl$normF2_Om_u
           tr_M2_marg <- tr_M2_marg + tpl$tr_M2
           if (m_r >= 2L) {
-            yr_dem_r <- demixed_epochs[[li]][rs_r, vi]
+            yr_dem_r <- original_v[rs_r]
             yr_c_r <- yr_dem_r - mean(yr_dem_r)
             if (!is.null(u_marg_vec)) u_marg_vec[rs_r] <- yr_c_r
             ss_marg <- ss_marg + sum(yr_c_r^2)
@@ -4657,7 +4741,7 @@ decon_epoch_regression <- function(
           normF2_Omega_cent <- normF2_Omega_cent + sum(Omega_cent_r * Omega_cent_r)
           tr_M2_marg <- tr_M2_marg + sum(diag(M2_r))
           if (m_r >= 2L) {
-            yr_dem_r <- demixed_epochs[[li]][rs_r, vi]
+            yr_dem_r <- original_v[rs_r]
             yr_c_r <- yr_dem_r - mean(yr_dem_r)
             if (!is.null(u_marg_vec)) u_marg_vec[rs_r] <- yr_c_r
             ss_marg <- ss_marg + sum(yr_c_r^2)
@@ -4754,7 +4838,7 @@ decon_epoch_regression <- function(
         u_ss_resid_unw[vi] <- sum(resid_unw^2)
         u_xtx_inv_tilde[[vi]] <- xtx_inv_tilde
 
-        if (!is.null(U_resid_mat) && !identical(eff_tau2_mode, "marginal")) {
+        if (collect_residuals && !identical(eff_tau2_mode, "marginal")) {
           u_res_full <- numeric(total_trials)
           u_res_full[ok_v] <- resid_unw
           for (r in seq_len(n_runs)) {
@@ -4768,7 +4852,11 @@ decon_epoch_regression <- function(
           }
           nrm_u <- sqrt(sum(u_res_full^2))
           if (is.finite(nrm_u) && nrm_u > 1e-12) {
-            U_resid_mat[, vi] <- u_res_full / nrm_u
+            if (blocked_graph) {
+              residual_block[, j] <- u_res_full / nrm_u
+            } else {
+              U_resid_mat[, vi] <- u_res_full / nrm_u
+            }
           }
         }
       } else {
@@ -4781,7 +4869,11 @@ decon_epoch_regression <- function(
       if (!is.null(u_marg_vec)) {
         nrm_m <- sqrt(sum(u_marg_vec^2))
         if (is.finite(nrm_m) && nrm_m > 1e-12) {
-          U_resid_mat[, vi] <- u_marg_vec / nrm_m
+          if (blocked_graph) {
+            residual_block[, j] <- u_marg_vec / nrm_m
+          } else {
+            U_resid_mat[, vi] <- u_marg_vec / nrm_m
+          }
         }
       }
 
@@ -4800,6 +4892,8 @@ decon_epoch_regression <- function(
       u_tau2_unshrunk[vi] <- tau2_bio_unshrunk
     }
 
+    if (blocked_graph) residual_store[, block$first:block_end] <- residual_block
+
     # Empirical-Bayes shrinkage of untruncated biological variance ratio theta_raw = tau2_raw / s2_obs
     u_tau2_final <- u_tau2_unshrunk
     eb_fit_lag <- NULL
@@ -4815,7 +4909,10 @@ decon_epoch_regression <- function(
         theta_raw = u_theta_raw,
         d_eff = u_d_eff_tau2,
         task_gate = task_gate_vec,
-        U_resid = U_resid_mat,
+        U_resid = if (blocked_graph) matrix(numeric(), 0L, 0L) else U_resid_mat,
+        read_residuals = read_residuals,
+        residual_rows = total_trials,
+        block_size = block_size,
         d_resid = d_res_eb,
         group_ids = eb_group_ids,
         cross_parcel_weight = eb_cross_w
@@ -4837,6 +4934,11 @@ decon_epoch_regression <- function(
       u_tau2_final[ok_eb] <- pmax(0.0, th_eb[ok_eb] * u_s2_obs_scale[ok_eb])
     }
 
+    if (blocked_graph) {
+      unlink(residual_store$path)
+      residual_block <- NULL
+    }
+
     # Pass B: Precision weights, ZCA-whitened GLS, and raw sandwich scale factors
     u_beta_pw <- if (n_terms > 0L) matrix(NA_real_, n_terms, n_units) else NULL
     u_beta_gls <- if (n_terms > 0L) matrix(NA_real_, n_terms, n_units) else NULL
@@ -4848,10 +4950,17 @@ decon_epoch_regression <- function(
     scale_raw_mat <- if (n_terms > 0L) matrix(NA_real_, n_units, 3L) else NULL
     u_d_eff_gls <- if (n_terms > 0L) rep(NA_real_, n_units) else NULL
 
+    if (map_mode) block_end <- 0L
     for (vi in which(u_usable)) {
-      y_raw_v <- Y_raw_lag[, vi]
-      y_dem_v <- Y_demix_lag[, vi]
-      s_dem_v <- se_demixed_epochs[[li]][, vi]
+      if (vi > block_end) {
+        block <- read_block(vi)
+        block_end <- block$last
+      }
+      j <- vi - block$first + 1L
+      y_raw_v <- block$raw[, j]
+      y_dem_v <- block$demixed[, j]
+      original_v <- block$original[, j]
+      s_dem_v <- block$se[, j]
       s2_dem_v <- s_dem_v * s_dem_v
       ok_s_dem <- is.finite(s2_dem_v) & (s2_dem_v > 0)
       ok_v <- if (n_terms > 0L) {
@@ -4862,25 +4971,24 @@ decon_epoch_regression <- function(
       n_ok <- u_n_ok[vi]
       s2_med <- u_s2_med[vi]
       tau2_bio <- u_tau2_final[vi]
-      tau2_bio_epochs[[li]][, vi] <- tau2_bio
       tau2_eff <- max(tau2_bio, 0.10 * s2_med)
-
+      w_v_all <- rel_v_all <- rep(1, total_trials)
       if (any(ok_s_dem)) {
         w_eb_all <- 1 / (tau2_eff + s2_dem_v[ok_s_dem])
-        pw_cohort_epochs[[li]][ok_s_dem, vi] <- w_eb_all
-        pw_epochs[[li]][ok_s_dem, vi] <- w_eb_all / mean(w_eb_all)
-        rel_epochs[[li]][ok_s_dem, vi] <- tau2_eff / (tau2_eff + s2_dem_v[ok_s_dem])
-      } else {
-        pw_cohort_epochs[[li]][ok_v, vi] <- 1
-        pw_epochs[[li]][ok_v, vi] <- 1
-        rel_epochs[[li]][ok_v, vi] <- 1
+        w_v_all[ok_s_dem] <- w_eb_all / mean(w_eb_all)
+        rel_v_all[ok_s_dem] <- tau2_eff / (tau2_eff + s2_dem_v[ok_s_dem])
       }
-      w_v_all <- pw_epochs[[li]][, vi]
+      if (!map_mode) {
+        tau2_bio_epochs[[li]][, vi] <- tau2_bio
+        use <- if (any(ok_s_dem)) ok_s_dem else ok_v
+        pw_cohort_epochs[[li]][use, vi] <- if (any(ok_s_dem)) w_eb_all else 1
+        pw_epochs[[li]][use, vi] <- w_v_all[use]
+        rel_epochs[[li]][use, vi] <- rel_v_all[use]
+      }
       w_v_all[!is.finite(w_v_all) | w_v_all <= 0] <- 1
-      rel_v_all <- rel_epochs[[li]][, vi]
       rel_v_all[!is.finite(rel_v_all) | rel_v_all < 0] <- 1
 
-      for (r in seq_len(n_runs)) {
+      if (!map_mode) for (r in seq_len(n_runs)) {
         ck_r <- ckey_mat[r, vi]
         if (!nzchar(ck_r)) next
         rs_ok <- if (identical(ck_r, "__FB__")) {
@@ -4888,7 +4996,7 @@ decon_epoch_regression <- function(
         } else {
           get(ck_r, envir = tpl_cache[[r]], inherits = FALSE)$rs_r
         }
-        yr_raw <- demixed_epochs[[li]][rs_ok, vi]
+        yr_raw <- original_v[rs_ok]
         mu_r <- mean(yr_raw)
         eb_y_epochs[[li]][rs_ok, vi] <- mu_r + rel_v_all[rs_ok] * (yr_raw - mu_r)
       }
@@ -4923,7 +5031,7 @@ decon_epoch_regression <- function(
               M_raw_op_r <- tpl$M_raw_op_r
               M2_r <- tpl$M2_r
             }
-            yr_raw <- demixed_epochs[[li]][rs_ok, vi]
+            yr_raw <- original_v[rs_ok]
             yr_cent <- yr_raw - mean(yr_raw)
             Phi_r <- NULL
             if (isTRUE(whiten_panel)) {
@@ -5008,7 +5116,7 @@ decon_epoch_regression <- function(
         w_ok[idx_span] <- wr
         X_tilde_ok[idx_span, ] <- Xr_tilde
 
-        yr_raw <- demixed_epochs[[li]][rs_ok, vi]
+        yr_raw <- original_v[rs_ok]
         yr_cent <- yr_raw - mean(yr_raw)
         Xr_raw <- X_raw_pool[rs_ok, , drop = FALSE]
 
@@ -5206,6 +5314,21 @@ decon_epoch_regression <- function(
       }
     }
 
+    for (r_tc in seq_along(tpl_cache)) rm(list = ls(envir = tpl_cache[[r_tc]]), envir = tpl_cache[[r_tc]])
+    tpl_cache <- NULL
+
+    if (map_mode) {
+      scale_col <- switch(weighting, none = 1L, precision = 2L, gls = 3L)
+      beta <- switch(weighting, none = u_beta_unw, precision = u_beta_pw, gls = u_beta_gls)
+      variance <- switch(weighting, none = u_v0_unw, precision = u_v0_pw, gls = u_v0_gls)
+      se <- sqrt(pmax(sweep(variance, 2L, scale_mod_mat[, scale_col], "*"), .Machine$double.eps))
+      map_manifest[[li]] <- epoch_write_maps(stage, li, lags[li], term_names, unit_ids,
+                                              beta, se, u_n_ok, weighting, deconvolution)
+      unlink(c(raw_epochs[[li]]$path, demixed_epochs[[li]]$path, se_demixed_epochs[[li]]$path))
+      raw_epochs[li] <- demixed_epochs[li] <- se_demixed_epochs[li] <- V_demix_blocks[li] <- list(NULL)
+      next
+    }
+
     # Populate pre-allocated coefficient arrays in exact unit/term order
     for (vi in seq_len(n_units)) {
       if (!u_usable[vi]) {
@@ -5306,6 +5429,14 @@ decon_epoch_regression <- function(
         }
       }
     }
+    V_demix_blocks[li] <- list(NULL)
+  }
+
+  if (map_mode) {
+    manifest <- do.call(rbind, map_manifest)
+    utils::write.csv(manifest, file.path(stage, "manifest.csv"), row.names = FALSE)
+    if (file.exists(map_dir) || !file.rename(stage, map_dir)) stop("Cannot publish map directory: ", map_dir)
+    return(list(map_dir = normalizePath(map_dir), maps = manifest))
   }
 
   keep_cf <- seq_len(row_k)
@@ -5454,9 +5585,6 @@ decon_epoch_regression <- function(
         stringsAsFactors = FALSE
       )
     }
-    for (r_tc in seq_along(tpl_cache)) rm(list = ls(envir = tpl_cache[[r_tc]]), envir = tpl_cache[[r_tc]])
-    tpl_cache <- NULL
-    V_demix_blocks[li] <- list(NULL)
   }
 
   # v3 Subspace-Debiased Adaptive-POET + Multi-Lag Toeplitz & General-W_s Covariance-Regression

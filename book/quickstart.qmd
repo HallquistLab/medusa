@@ -235,36 +235,30 @@ You do **not** need a separate GLM pipeline when your target epoch is a sustaine
 
 ### Branch B: Voxelwise Graph-EB Maps & Focal ROI Panels
 
-At whole-brain 2 mm resolution (`~150,000` voxels $\times$ trials $\times$ lags), materializing a full trial-by-voxel `panel` for every subject would require tens of gigabytes. Instead, match `return_panel` to your spatial scope:
+For a subject-level effect map, pass the predictors during epoch regression and give each participant and target condition a new output directory. MEDuSA writes beta, SE and coverage NIfTIs for every term and lag. Coverage counts usable target trials and is zero wherever the estimate is unavailable. The manifest records the term, lag, weighting and filenames.
 
 ```{r}
 #| eval: false
 #| code-fold: false
-# 1. Whole-brain voxelwise 1st-level GLS maps (memory-light: return_panel = FALSE)
 ep_vox <- decon_epoch_regression(
-  deconvolution       = decon,
-  covariates          = subj_covariates,     # list(run1 = data.frame(rpe = ...), ...)
-  events              = sub_obj$events,
-  target_condition    = "feedback",
-  lags                = seq(-1, 4, by = 1),
-  source_model        = "impulse",
-  other_event_model   = "auto",
-  demix_ridge         = "auto",
-  restore_scale       = TRUE,
-  tau2_shrinkage      = "graph_eb",          # bilateral cortical-sheet EB variance + hotspot guard
-  aggregate_by_parcel = FALSE,
-  return_panel        = FALSE                # returns compact per-voxel (beta_gls, se_gls, t_gls)
+  deconvolution     = decon,
+  covariates        = subj_covariates,     # list(run1 = data.frame(rpe = ...), ...)
+  events            = sub_obj$events,
+  target_condition  = "feedback",
+  lags              = seq(-1, 4, by = 1),
+  other_event_model = "auto",
+  demix_ridge       = "auto",
+  restore_scale     = TRUE,
+  tau2_shrinkage    = "graph_eb",
+  weighting         = "gls",
+  map_dir           = "maps/sub-01_feedback",
+  block_size        = 1024L
 )
 
-# Stream 3D lag-0 t-statistic or beta NIfTIs directly using decon's carried geometry:
-lag0 <- subset(ep_vox$coefficients, lag == 0 & term == "rpe")
-write_nifti_ts(
-  stats::setNames(lag0$t_gls, lag0$voxel),
-  "maps/sub-01_feedback_rpe_lag0_t.nii.gz",
-  reference = decon
-)
+lag0 <- subset(ep_vox$maps, lag == 0 & term == "rpe")
+file.path(ep_vox$map_dir, lag0$beta)
 
-# 2. Focal single-voxel trial panels (for random-slopes mixed_by() inside targeted ROIs)
+# Focal single-voxel trial panels (for random-slopes mixed_by() inside targeted ROIs)
 # Restrict Step 0/3 to target atlas parcels (a few thousand voxels) and set:
 #   tau2_shrinkage = "graph_eb", whiten_panel = TRUE, return_panel = TRUE
 ```
@@ -349,9 +343,9 @@ fit_ppi <- decon_connectivity_repair(
 | **Step 0** ([Step 0 Guide](medusa_step0_design_bids/medusa_step0_design_bids.qmd)) | `aroma`, `strategy` | `"none"`, `"24p"` *(raw)*; `"nonaggressive"`, `"csf_wm"` *(+AROMA)*; `"none"`, `"none"` *(postproc)* | Prevents motion re-injection on AROMA-cleaned BOLD (Lindquist et al., 2019). |
 | **Step 0** | `censor`, `include_non_steady_state` | `"auto"` (`fd_threshold = 0.5`), `TRUE` | Masks spikes/dummy TRs in `valid_rows` without shifting event timestamps. |
 | **Step 1** ([Step 1 Guide](medusa_step1_hrf_noise/medusa_step1_hrf_noise.qmd)) | `pooling`, `spatial_fwhm`, `parcel_boundary` | `"graph"`, `6` *(unsmoothed)* / `4` *(smoothed)*, `"soft"` | Geodesic gray-matter pooling without cross-sulcal bleed; retains rim/core strata. |
-| **Step 1** | `amplitude_model`, `selection_mode`, `noise_pcs` | `"auto"`, `"soft_average"`, `"auto"` | Identifies HRFs in zero-mean modulated regions and screens global physio PCs. |
+| **Step 1** | `amplitude_model`, `selection_mode`, `noise_pcs` | `"auto"`, `"soft_average"`, `"auto"` | Rescues HRFs in both zero-mean and mixed multiphase modulated regions; screens global physio PCs. |
 | **Step 2** ([Step 2 Guide](medusa_step2_deconvolution/medusa_step2_deconvolution.qmd)) | `scaling`, `penalty`, `lambda_mode`, `rwls` | `"noise_sd"`, `"sobolev"`, `"auto"`, `"auto"` | Safe on demeaned BOLD; monotone SNR-stratified GCV + SBL glitch protection. |
-| **Steps 3–4** ([Step 3](medusa_step3_epochs/medusa_step3_epochs.qmd), [Step 4](medusa_step4_parcel_panels/medusa_step4_parcel_panels.qmd)) | `restore_scale`, `other_event_model`, `demix_ridge` | `TRUE`, `"auto"`, `"auto"` | Physical BOLD units across runs/subjects + `(T, O)` de-mixing + SURE ridge. |
+| **Steps 3–4** ([Step 3](medusa_step3_epochs/medusa_step3_epochs.qmd), [Step 4](medusa_step4_parcel_panels/medusa_step4_parcel_panels.qmd)) | `estimation`, `restore_scale`, `other_event_model`, `demix_ridge` | `"auto"`, `TRUE`, `"auto"`, `"auto"` | Auto-selects direct `"forward"` BOLD solver for `lags = 0` sustained boxcars and `"deconvolved"` across lag grids; physical BOLD units + `(T, O)` de-mixing. |
 | **Steps 3–4** | `tau2_shrinkage` | `"graph_eb"` *(voxelwise)* / `"auto"` *(parcelwise)* | Prevents single-voxel $\widehat{\tau}_{\text{bio}}^2 = 0$ collapse while protecting focal hotspots. |
 | **Step 5** ([Step 5 Guide](medusa_step5_group_models/medusa_step5_group_models.qmd)) | `outcomes`, `weights`, `reweight_conditional_tau2` | `"decon_demixed"`, `"precision_weight_cohort"`, `"auto"` | Calibrated random-slopes inference with conditional residual variance weights. |
 
