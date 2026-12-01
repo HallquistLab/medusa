@@ -37,7 +37,9 @@ decon_epoch_regression(
   bold = NULL,
   other_event_model = c("auto", "trial", "condition"),
   estimation = c("auto", "deconvolved", "forward"),
-  keep_sem_operators = TRUE
+  keep_sem_operators = TRUE,
+  map_dir = NULL,
+  block_size = 1024L
 )
 }
 \arguments{
@@ -274,12 +276,12 @@ nuisance column per non-target condition).}
 \code{"auto"} (default; automatically selects direct \code{"forward"}
 multiphase BOLD-space estimation when \code{source_model = "duration"} at a
 single onset-locked lag \code{lags = 0} with observed BOLD series available,
-and uses \code{"deconvolved"} for multi-lag trajectories, off-onset lags, or
-impulse/window readouts), \code{"deconvolved"} (continuous Stage-2
-deconvolved activity readout with resolution de-mixing), or \code{"forward"}
-(alias \code{"bold"}; direct prewhitened BOLD-space multiphase forward
-operator and Woodbury random-effect GLS using Step-1 regional HRFs,
-scrubbing, and parcel precision weights).}
+and uses \code{"deconvolved"} for multi-lag trajectories, off-onset lags,
+impulse/window readouts, or \code{map_dir}), \code{"deconvolved"}
+(continuous Stage-2 deconvolved activity readout with resolution de-mixing),
+or \code{"forward"} (alias \code{"bold"}; direct prewhitened BOLD-space
+multiphase forward operator and Woodbury random-effect GLS using Step-1
+regional HRFs, scrubbing, and parcel precision weights).}
 
 \item{keep_sem_operators}{Logical; if \code{TRUE} (default), retains per-run
 frame-by-trial readout operators (\code{U_strata} and compact
@@ -288,9 +290,26 @@ downstream calls to \code{\link{decon_connectivity_repair}} and
 \code{\link{aggregate_decon_panel}}. Set \code{FALSE} in batch jobs that
 only persist tabular \code{panel}/\code{coefficients} outputs to release
 operator matrices immediately after Stage-3 factor embedding.}
+
+\item{map_dir}{Optional new output directory for voxelwise coefficient-only
+regression. Requires numeric predictors and NIfTI geometry. Writes one 3D
+beta, standard error and coverage (number of usable target trials for a
+finite estimate, zero elsewhere) image per term and lag, plus manifest.csv.
+Uses the same weighting as the tabular coefficient path. Returns a list
+with map_dir and maps (manifest with filenames relative to map_dir).
+Trial readouts use temporary disk space of approximately 24 bytes per
+voxel/trial/lag. Graph EB and scale moderation use the full voxel graph
+once per lag. Residual blocks include every graph neighbor and use an
+additional 8 bytes per voxel/trial on disk for the active lag. Demixing
+tuning uses all voxels in each operator stratum. Panel, epoch, parcel and
+connectivity outputs are incompatible with map mode.}
+
+\item{block_size}{Maximum number of contiguous voxel columns per regression
+read block in map mode (default 1024).}
 }
 \value{
-A list with \code{coefficients} (per voxel/parcel, lag, and predictor
+With \code{map_dir}, a list containing the output directory and map manifest.
+  Otherwise a list with \code{coefficients} (per voxel/parcel, lag, and predictor
   term), \code{summary} (averaged across usable units per lag and term),
   optional \code{epochs}, optional \code{panel}, \code{lag_resolution},
   \code{lag_error_cor}, \code{unit_error_cor}, \code{shared_error_model}
