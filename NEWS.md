@@ -1,5 +1,18 @@
 # Development version
 
+## POET fitting
+
+* Parcel fits use exact off-diagonal designs unless representative designs are
+  estimated to save more than 30 seconds on the single-core reference benchmark.
+  The estimate accounts for distinct designs within each run and component,
+  operator dimensions, and the cost of screening and exact refits. Set
+  `medusa.poet_rep_min_savings_seconds` to change the time threshold.
+  An explicit `medusa.poet_rep_trigger_pairs` option takes precedence and
+  retains its original distinct-pair cutoff. Use `Inf` to force exact fitting.
+  The fitted model records the selection rule and estimated seconds saved in
+  `shared_error_model$rep_diagnostics`. The design discrepancy reported there
+  measures self-pair designs. Cross-parcel error requires comparison to an exact fit.
+
 ## Epoch regression output
 
 * The fitted list stores the shared-error model, lag matrices, unit correlation
