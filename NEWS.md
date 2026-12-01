@@ -1,3 +1,19 @@
+# Development version
+
+## Epoch regression output
+
+* The fitted list stores the shared-error model, lag matrices, unit correlation
+  and trial operators once. Its panel and coefficient fields are row tables.
+  Pass the fit to downstream inference. To save a standalone table with
+  retained operators, use `epoch_regression_table(fit)` or
+  `epoch_regression_table(fit, "coefficients")`. Existing saved fits and
+  operator-bearing tables remain readable.
+* Trial blocks reference exact matrices in `fit$run_trial_operators$matrices`.
+  For a block in `fit$run_trial_operators$blocks`, the post-demixing matrix is
+  `fit$run_trial_operators$matrices[[block$M_post]]`.
+  With `keep_trial_operators = FALSE`, the panel retains the trial-resolution
+  bands for approximate inference.
+
 # medusa 0.1.2
 
 ## Native heap-safety & LAPACK divide-and-conquer (`dgesdd` / `dsyevd`) hardening

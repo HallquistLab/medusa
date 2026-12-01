@@ -3937,6 +3937,9 @@ aggregate_decon_panel <- function(
   } else {
     attr(p_in, "shared_error_model")
   }
+  if (!is.null(sem_in) && is.null(sem_in$R_poet)) {
+    sem_in$R_poet <- if (is_fit_obj) x$unit_error_cor else attr(p_in, "unit_error_cor")
+  }
   dt <- restore_panel_vec_cols(shallow_panel_dt(p_in))
   if (!(voxel_col %in% names(dt))) {
     stop("Column '", voxel_col, "' not found in panel.")
@@ -4103,7 +4106,9 @@ aggregate_decon_panel <- function(
   sem_par <- NULL
   R_poet_par <- NULL
   p_weights_out <- NULL
-  if (!is.null(sem_in) && length(unique(out_dt[[id_col]])) == 1L) {
+  has_operators <- length(sem_in$runs) > 0L &&
+    all(vapply(sem_in$runs, function(run) !is.null(run$U_strata), logical(1L)))
+  if (has_operators && length(unique(out_dt[[id_col]])) == 1L) {
     vox_idx_l <- stats::setNames(vector("list", P_par), parcel_ids)
     w_vox_l <- stats::setNames(vector("list", P_par), parcel_ids)
     for (g in seq_len(P_par)) {
@@ -4278,8 +4283,11 @@ aggregate_decon_panel <- function(
   for (at_nm in c("tr", "demix_target_trials")) {
     if (!is.null(attr(p_in, at_nm))) attr(out_dt, at_nm) <- attr(p_in, at_nm)
   }
-  if (!is.null(R_poet_par)) attr(out_dt, "unit_error_cor") <- R_poet_par
-  if (!is.null(sem_par)) attr(out_dt, "shared_error_model") <- sem_par
+  if (!is.null(sem_par)) sem_par$R_poet <- NULL
+  if (!is_fit_obj) {
+    attr(out_dt, "unit_error_cor") <- R_poet_par
+    attr(out_dt, "shared_error_model") <- sem_par
+  }
   out_dt <- data.table::setalloccol(out_dt)
 
   if (is_fit_obj) {
