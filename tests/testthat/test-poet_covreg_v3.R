@@ -1108,3 +1108,169 @@ test_that("factored operators, bounded pair batching, compact V_obs_spec, and Kr
   )
   expect_no_warning(rg9$panel[, .chk_selfref := 1L])
 })
+
+test_that("v3 single-threaded dense-tiled and hoisted factored C++ pair engines match exact reference", {
+  set.seed(20261201L)
+
+  make_fac_list <- function(m, r_q, rows, n_strata, wb_mask, kw = 12L) {
+    lapply(seq_len(n_strata), function(s) {
+      Q <- if (r_q > 0L) qr.Q(qr(matrix(rnorm(m * r_q), m, r_q))) else matrix(0.0, m, 0L)
+      ar_v <- c(0.35 + 0.015 * s, 0.08, -0.04)
+      w <- medusa:::.build_whitening_csr(rows, ar_v, unit_marginal = TRUE)
+      if (isTRUE(wb_mask[s])) {
+        u_we <- matrix(rnorm(m * kw), m, kw) * 0.08
+        mu_we <- if (r_q > 0L) u_we - Q %*% crossprod(Q, u_we) else u_we
+        p_we <- matrix(rnorm(m * kw), m, kw) * 0.08
+        list(
+          m = m, Q = Q,
+          W_row_ptr = w$row_ptr, W_col_idx = w$col_idx, W_val = w$val,
+          has_woodbury = TRUE, u_we = u_we, MU_we = mu_we,
+          fac_we = seq(-0.4, -0.1, length.out = kw), P_we = p_we
+        )
+      } else {
+        list(
+          m = m, Q = Q,
+          W_row_ptr = w$row_ptr, W_col_idx = w$col_idx, W_val = w$val,
+          has_woodbury = FALSE
+        )
+      }
+    })
+  }
+
+  # 1. Dense-tiled path (r_q = 60, mixed Woodbury, diagonals + off-diagonals + duplicates,
+  #    both contiguous and censored/gapped runs, sparse zero covariate columns, mlag TRUE/FALSE)
+  m_hi <- 160L
+  for (gapped in c(FALSE, TRUE)) {
+    rows <- if (!gapped) seq_len(m_hi) else seq_len(m_hi + 12L)[-c(15L, 16L, 45L, 70L, 71L, 72L, 100L, 120L, 130L, 140L, 150L, 165L)]
+    d_mat <- abs(outer(rows, rows, "-"))
+    adj_idx1 <- which(abs(rows[2:m_hi] - rows[1:(m_hi - 1L)]) == 1L)
+    L_max <- 6L
+    lag_pairs <- lapply(seq_len(L_max), function(d) which(d_mat == d, arr.ind = TRUE))
+    M_dyn <- 4L
+    f_inn <- matrix(rnorm(m_hi * M_dyn), m_hi, M_dyn)
+    f_obs <- matrix(rnorm(m_hi * M_dyn), m_hi, M_dyn)
+    if (gapped) {
+      # Exercise sparse non-contiguous active dynamic covariate columns
+      f_inn[, 2L] <- 0.0
+      f_obs[, 3L] <- 0.0
+    }
+    n_st <- 14L
+    wb_mask <- (seq_len(n_st) %% 3L) == 0L
+    ops <- make_fac_list(m_hi, r_q = 60L, rows = rows, n_strata = n_st, wb_mask = wb_mask)
+
+    # Include diagonals, off-diagonals, sparse & dense tile patterns, and duplicate requests
+    sa <- c(1L:n_st, 1L, 1L, 2L, 3L, 5L, 7L, 12L, 14L, 3L, 12L)
+    sb <- c(1L:n_st, 2L, 14L, 9L, 3L, 11L, 13L, 4L, 1L, 3L, 4L)
+
+    for (mlag in c(FALSE, TRUE)) {
+      got <- medusa:::poet_build_pair_designs_batch_cpp(
+        ops, adj_idx1, lag_pairs, f_inn, f_obs, L_max, sa, sb, mlag
+      )
+      max_err <- 0.0
+      for (k in seq_along(sa)) {
+        ref_k <- medusa:::poet_build_pair_X_factored_cpp(
+          ops[[sa[k]]], ops[[sb[k]]], adj_idx1, lag_pairs, f_inn, f_obs, L_max, mlag
+        )
+        max_err <- max(max_err, max(abs(got[[k]] - ref_k)))
+      }
+      expect_lt(max_err, 1e-11)
+    }
+  }
+
+  # 2. Low-rank hoisted factored fallback (r_q = 8), plus edge cases (r_q = 0, M_dyn = 0, L_max = 1)
+  m_lo <- 90L
+  rows_lo <- seq_len(m_lo)
+  d_lo <- abs(outer(rows_lo, rows_lo, "-"))
+  adj_lo <- which(abs(rows_lo[2:m_lo] - rows_lo[1:(m_lo - 1L)]) == 1L)
+  lp_lo <- lapply(1:4, function(d) which(d_lo == d, arr.ind = TRUE))
+  f_lo <- matrix(rnorm(m_lo * 3L), m_lo, 3L)
+  ops_lo <- make_fac_list(m_lo, r_q = 8L, rows = rows_lo, n_strata = 6L, wb_mask = c(FALSE, TRUE, FALSE, TRUE, FALSE, FALSE), kw = 4L)
+  sa_lo <- c(1L, 1L, 2L, 3L, 4L, 6L)
+  sb_lo <- c(1L, 4L, 5L, 2L, 4L, 1L)
+  got_lo <- medusa:::poet_build_pair_designs_batch_cpp(ops_lo, adj_lo, lp_lo, f_lo, f_lo, 4L, sa_lo, sb_lo, TRUE)
+  for (k in seq_along(sa_lo)) {
+    ref_k <- medusa:::poet_build_pair_X_factored_cpp(ops_lo[[sa_lo[k]]], ops_lo[[sb_lo[k]]], adj_lo, lp_lo, f_lo, f_lo, 4L, TRUE)
+    expect_lt(max(abs(got_lo[[k]] - ref_k)), 1e-12)
+  }
+
+  # Edge cases: M_dyn = 0 and L_max = 1 and r_q = 0
+  f_zero <- matrix(0.0, m_lo, 0L)
+  ops_rq0 <- make_fac_list(m_lo, r_q = 0L, rows = rows_lo, n_strata = 4L, wb_mask = c(FALSE, TRUE, FALSE, FALSE), kw = 4L)
+  got_e1 <- medusa:::poet_build_pair_designs_batch_cpp(ops_rq0, adj_lo, lp_lo[1L], f_zero, f_zero, 1L, c(1L, 2L), c(2L, 3L), TRUE)
+  for (k in 1:2) {
+    ref_k <- medusa:::poet_build_pair_X_factored_cpp(ops_rq0[[k]], ops_rq0[[k + 1L]], adj_lo, lp_lo[1L], f_zero, f_zero, 1L, TRUE)
+    expect_lt(max(abs(got_e1[[k]] - ref_k)), 1e-12)
+  }
+
+  # 3. poet_fit_exact_nonhac_cpp parity vs poet_fit_pair_batch_cpp across 2 runs (dense-tiled path)
+  m_fit <- 140L
+  rows_f <- seq_len(m_fit)
+  d_f <- abs(outer(rows_f, rows_f, "-"))
+  adj_f <- which(abs(rows_f[2:m_fit] - rows_f[1:(m_fit - 1L)]) == 1L)
+  L_f <- 5L
+  lp_f <- lapply(seq_len(L_f), function(d) which(d_f == d, arr.ind = TRUE))
+  M_f <- 3L
+  n_st_f <- 10L
+  f_inn_runs <- lapply(1:2, function(r) matrix(rnorm(m_fit * M_f), m_fit, M_f))
+  f_obs_runs <- lapply(1:2, function(r) matrix(rnorm(m_fit * M_f), m_fit, M_f))
+  op_runs <- lapply(1:2, function(r) make_fac_list(m_fit, r_q = 55L, rows = rows_f, n_strata = n_st_f, wb_mask = (seq_len(n_st_f) %% 2L) == 0L, kw = 10L))
+  E_runs <- lapply(1:2, function(r) matrix(rnorm(m_fit * n_st_f), m_fit, n_st_f))
+
+  # 20 distinct slots across 2 runs, with multiple pairs sharing slots
+  slot_sa <- cbind(c(1:10, 1:10), c(10:1, 1:10))
+  slot_sb <- cbind(c(1:10, 10:1), c(1:10, 10:1))
+  pair_g <- c(1:10, 1:10, 2L, 4L)
+  pair_h <- c(2:10, 1L, 10:1, 5L, 7L)
+  pair_slot <- c(1:20, 3L, 14L)
+  L1_f <- L_f + 1L
+  B_tot_f <- L1_f + 2L * M_f
+  A_tie <- matrix(0.0, B_tot_f, L1_f + M_f)
+  A_tie[seq_len(L1_f), seq_len(L1_f)] <- diag(L1_f)
+  for (j in seq_len(M_f)) {
+    A_tie[L1_f + j, L1_f + j] <- 0.3
+    A_tie[L1_f + M_f + j, L1_f + j] <- 0.7
+  }
+  sig0_sd <- rep(1.1, n_st_f)
+  R_poet <- diag(n_st_f) * 0.7 + 0.3
+
+  for (mlag in c(FALSE, TRUE)) {
+    A_use <- if (mlag) A_tie else A_tie[, c(1L, (L1_f + 1L):(L1_f + M_f)), drop = FALSE]
+    L_act <- if (mlag) L1_f else 1L
+
+    fit_exact <- medusa:::poet_fit_exact_nonhac_cpp(
+      op_runs, E_runs, list(adj_f, adj_f), list(lp_f, lp_f),
+      f_inn_runs, f_obs_runs, slot_sa, slot_sb, pair_slot,
+      A_use, L_f, L_act, M_f, M_f, integer(0L),
+      sig0_sd, R_poet, pair_g, pair_h, mlag
+    )
+
+    # Build reference slots from single-pair factored builder + poet_fit_pair_batch_cpp
+    slot_X_runs <- vector("list", nrow(slot_sa))
+    slot_XtX <- vector("list", nrow(slot_sa))
+    for (s in seq_len(nrow(slot_sa))) {
+      Xr_list <- vector("list", 2L)
+      XtX_s <- matrix(0.0, B_tot_f, B_tot_f)
+      for (r in 1:2) {
+        Xr <- medusa:::poet_build_pair_X_factored_cpp(
+          op_runs[[r]][[slot_sa[s, r]]], op_runs[[r]][[slot_sb[s, r]]],
+          adj_f, lp_f, f_inn_runs[[r]], f_obs_runs[[r]], L_f, mlag
+        )
+        Xr_list[[r]] <- Xr
+        XtX_s <- XtX_s + crossprod(Xr)
+      }
+      slot_X_runs[[s]] <- Xr_list
+      slot_XtX[[s]] <- XtX_s
+    }
+    fit_ref <- medusa:::poet_fit_pair_batch_cpp(
+      E_runs, list(adj_f, adj_f), list(lp_f, lp_f),
+      slot_XtX, slot_X_runs, A_use, L_f, L_act, M_f, M_f, integer(0L),
+      sig0_sd, R_poet, pair_g, pair_h, pair_slot,
+      rep(FALSE, length(pair_g)), rep(FALSE, length(pair_g)), matrix(0.0, B_tot_f, 0L)
+    )
+
+    expect_lt(max(abs(fit_exact$b_dyn - fit_ref$b_dyn)), 1e-11)
+    expect_lt(max(abs(fit_exact$v_dyn - fit_ref$v_dyn)), 1e-11)
+    expect_lt(max(abs(fit_exact$gam_unc - fit_ref$gam_unc)), 1e-11)
+    expect_lt(max(abs(fit_exact$R_sd_flat - fit_ref$R_sd_flat)), 1e-11)
+  }
+})
