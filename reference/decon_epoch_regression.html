@@ -89,7 +89,8 @@ per-trial operator precision weights and within-run error covariance.</p>
 <span>  estimation <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"auto"</span>, <span class="st">"deconvolved"</span>, <span class="st">"forward"</span><span class="op">)</span>,</span>
 <span>  keep_sem_operators <span class="op">=</span> <span class="cn">TRUE</span>,</span>
 <span>  map_dir <span class="op">=</span> <span class="cn">NULL</span>,</span>
-<span>  block_size <span class="op">=</span> <span class="fl">1024L</span></span>
+<span>  block_size <span class="op">=</span> <span class="fl">1024L</span>,</span>
+<span>  keep_trial_operators <span class="op">=</span> <span class="cn">TRUE</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
 
@@ -430,6 +431,14 @@ connectivity outputs are incompatible with map mode.</p></dd>
 <dd><p>Maximum number of contiguous voxel columns per regression
 read block in map mode (default 1024).</p></dd>
 
+
+<dt id="arg-keep-trial-operators">keep_trial_operators<a class="anchor" aria-label="anchor" href="#arg-keep-trial-operators"></a></dt>
+<dd><p>Keep the full trial resolution and whitening
+matrices when returning a panel. Defaults to TRUE. FALSE retains the
+embedded trial-resolution band (eight neighboring trials on each side).
+Connectivity estimates can change, and exact transformation of newly
+supplied covariates requires the retained matrices.</p></dd>
+
 </dl></div>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
@@ -439,7 +448,13 @@ read block in map mode (default 1024).</p></dd>
   optional <code>epochs</code>, optional <code>panel</code>, <code>lag_resolution</code>,
   <code>lag_error_cor</code>, <code>unit_error_cor</code>, <code>shared_error_model</code>
   (when <code>shared_error_method = "poet_covreg"</code>), optional
-  <code>parcel_weights</code>, and <code>settings</code>.</p>
+  <code>parcel_weights</code>, and <code>settings</code>. The fit is an ordinary list.
+  Its <code>unit_error_cor</code> field owns the exact-mode POET correlation.
+  Retained <code>run_trial_operators</code> contain a named <code>matrices</code> list
+  and <code>blocks</code> indexed by unit, lag and run. Each block records its
+  trial rows and the matrix keys for each operator role. Pass the fit to
+  downstream analyses, or use <code><a href="epoch_regression_table.html">epoch_regression_table</a></code> for a
+  standalone panel or coefficient table with the available operators.</p>
     </div>
     <div class="section level2">
     <h2 id="details">Details<a class="anchor" aria-label="anchor" href="#details"></a></h2>

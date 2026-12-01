@@ -44,7 +44,8 @@ decon_epoch_regression(
   estimation = c("auto", "deconvolved", "forward"),
   keep_sem_operators = TRUE,
   map_dir = NULL,
-  block_size = 1024L
+  block_size = 1024L,
+  keep_trial_operators = TRUE
 )
 ```
 
@@ -394,6 +395,14 @@ decon_epoch_regression(
   Maximum number of contiguous voxel columns per regression read block
   in map mode (default 1024).
 
+- keep_trial_operators:
+
+  Keep the full trial resolution and whitening matrices when returning a
+  panel. Defaults to TRUE. FALSE retains the embedded trial-resolution
+  band (eight neighboring trials on each side). Connectivity estimates
+  can change, and exact transformation of newly supplied covariates
+  requires the retained matrices.
+
 ## Value
 
 With `map_dir`, a list containing the output directory and map manifest.
@@ -402,7 +411,14 @@ predictor term), `summary` (averaged across usable units per lag and
 term), optional `epochs`, optional `panel`, `lag_resolution`,
 `lag_error_cor`, `unit_error_cor`, `shared_error_model` (when
 `shared_error_method = "poet_covreg"`), optional `parcel_weights`, and
-`settings`.
+`settings`. The fit is an ordinary list. Its `unit_error_cor` field owns
+the exact-mode POET correlation. Retained `run_trial_operators` contain
+a named `matrices` list and `blocks` indexed by unit, lag and run. Each
+block records its trial rows and the matrix keys for each operator role.
+Pass the fit to downstream analyses, or use
+[`epoch_regression_table`](https://hallquistlab.github.io/medusa/reference/epoch_regression_table.md)
+for a standalone panel or coefficient table with the available
+operators.
 
 ## Details
 

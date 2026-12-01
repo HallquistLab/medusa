@@ -55,6 +55,9 @@
   : Diagnose amplitude attenuation and event leakage for a frozen
   inverse
 
+- [`epoch_regression_table()`](https://hallquistlab.github.io/medusa/reference/epoch_regression_table.md)
+  : Extract an epoch table with its retained operator metadata
+
 - [`estimate_crossrun_hrf()`](https://hallquistlab.github.io/medusa/reference/estimate_crossrun_hrf.md)
   : Estimate HRF shapes from other runs, with optional spatial
   regularization
