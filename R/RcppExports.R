@@ -202,6 +202,10 @@ poet_csr_transpose_mult_cpp <- function(row_ptr, col_idx, val, n_rows, n_cols, X
     .Call(`_medusa_poet_csr_transpose_mult_cpp`, row_ptr, col_idx, val, n_rows, n_cols, X)
 }
 
+poet_sparse_rows_mult_cpp <- function(row_ptr, col_idx, val, n_rows, n_cols, X) {
+    .Call(`_medusa_poet_sparse_rows_mult_cpp`, row_ptr, col_idx, val, n_rows, n_cols, X)
+}
+
 poet_tr_MM_factored_cpp <- function(Q_list, m_in) {
     .Call(`_medusa_poet_tr_MM_factored_cpp`, Q_list, m_in)
 }

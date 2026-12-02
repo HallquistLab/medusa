@@ -256,6 +256,41 @@ build_epoch_readout_matrix <- function(onsets, lag, n_time, tr, offset,
   readout
 }
 
+.build_sparse_readout_csr <- function(S, ok_rows = NULL) {
+  nr <- nrow(S)
+  nc <- ncol(S)
+  if (is.null(ok_rows)) ok_rows <- rowSums(!is.finite(S)) == 0L
+  if (nr == 0L || nc == 0L || !any(ok_rows)) {
+    return(list(
+      row_ptr = integer(nr + 1L), col_idx = integer(0L), val = numeric(0L),
+      n_rows = nr, n_cols = nc, ok_rows = ok_rows
+    ))
+  }
+  S_clean <- S
+  if (any(!ok_rows)) S_clean[!ok_rows, ] <- 0.0
+  St <- t(S_clean)
+  nz <- which(St != 0.0, arr.ind = TRUE)
+  if (nrow(nz) == 0L) {
+    return(list(
+      row_ptr = integer(nr + 1L), col_idx = integer(0L), val = numeric(0L),
+      n_rows = nr, n_cols = nc, ok_rows = ok_rows
+    ))
+  }
+  cnt <- tabulate(nz[, 2L], nbins = nr)
+  list(
+    row_ptr = c(0L, cumsum(cnt)),
+    col_idx = as.integer(nz[, 1L] - 1L),
+    val = as.numeric(St[nz]),
+    n_rows = nr,
+    n_cols = nc,
+    ok_rows = ok_rows
+  )
+}
+
+.sparse_readout_mult <- function(csr, X) {
+  poet_sparse_rows_mult_cpp(csr$row_ptr, csr$col_idx, csr$val, csr$n_rows, csr$n_cols, X)
+}
+
 # Construct the target-trial cross-talk de-mixing and gain-correction operator W(tau)
 # for a given lag tau.
 # Given readout matrix S_tau (m_ok x n_time), inverse deconvolution operator D (n_time x n_obs),
@@ -1903,12 +1938,26 @@ eb_moderate_scale_global_r <- function(scale_raw, d_eff, df_nom, eb_fit) {
 #'       (\code{precision_weight}, \code{precision_weight_cohort}), covariance-propagated
 #'       sandwich SEs (\code{se_weighted}), and null-mode-damped, Bartlett-adaptive
 #'       within-run ZCA-whitened variables for \code{\link{mixed_by}}. Under
-#'       \code{shared_error_method = "poet_covreg"}, fits a subspace-debiased
-#'       Adaptive-POET + Tukey-Hanning multi-lag Toeplitz and LTZ-gated dynamic
-#'       covariance-regression model (automatically switching above 512 units to
-#'       a voxel-safe dual-space factor representation that avoids \eqn{V \times V}
-#'       allocations) and embeds per-trial shared-error factors onto \code{panel}
-#'       for \code{\link{decon_connectivity_repair}} and \code{\link{aggregate_decon_panel}}.
+#'       \code{shared_error_method = "poet_covreg"}, executes a five-stage
+#'       subspace-debiased Adaptive-POET + Tukey-Hanning multi-lag Toeplitz and
+#'       LTZ-gated dynamic covariance-regression pipeline: exact off-diagonal
+#'       pair designs are used unless hybrid tied-\code{X_diag} PAM medoid
+#'       screening plus selective exact promotion (all \eqn{\le 120} HAC pairs,
+#'       top \code{|S_local|}, top \code{|Z|}, and outlier parcels) is estimated
+#'       to save \eqn{> 30} s on the single-core reference calibration
+#'       (\code{options(medusa.poet_rep_min_savings_seconds = 30)}, overridable
+#'       via \code{medusa.poet_rep_trigger_pairs}, with \code{Inf} forcing exact
+#'       mode; diagnostics recorded in \code{shared_error_model$rep_diagnostics}).
+#'       Above 512 units, automatically switches to a voxel-safe dual-space
+#'       factor representation (\code{mode = "lowrank_voxel"}) that avoids
+#'       \eqn{V \times V} allocations. Per-trial shared-error factors
+#'       (\code{shared_noise_vec}, \code{lag_noise_vec}, \code{trial_cor_vec})
+#'       are propagated onto \code{panel} via \eqn{10^{-14}} row-space-compressed
+#'       trial covariance assembly and 3-iteration Block-PAF with
+#'       Kronecker-preserving within-parcel lag correlation caps and a certified
+#'       3-tier PSD solver (spike-deflated Block-Krylov, strictly-negative MRRR
+#'       \code{dsyevr}, and \code{dsyev} fallback) for
+#'       \code{\link{decon_connectivity_repair}} and \code{\link{aggregate_decon_panel}}.
 #'   }
 #' @section Recommended Best-Practice Configuration:
 #'   Across the MEDuSA Monte Carlo validation suite (amplitude recovery,
@@ -3007,6 +3056,12 @@ decon_epoch_regression <- function(
       } else {
         S_lags
       }
+      S_lags_csr <- lapply(S_lags, .build_sparse_readout_csr)
+      S_lags_model_csr <- if (source_model == "duration") {
+        lapply(S_lags_model, .build_sparse_readout_csr)
+      } else {
+        S_lags_csr
+      }
 
       activity_columns <- function(cols) {
         values <- act_r[, cols, drop = FALSE]
@@ -3025,6 +3080,8 @@ decon_epoch_regression <- function(
       S_all_0 <- NULL
       S_lags <- NULL
       S_lags_model <- NULL
+      S_lags_csr <- NULL
+      S_lags_model_csr <- NULL
       activity_columns <- function(cols) NULL
     }
 
@@ -3226,7 +3283,7 @@ decon_epoch_regression <- function(
         d1_operator <- op_ent$d1
         op_ent <- NULL
       }
-      op_ones_si <- if (settings$scaling != "none") (operator %*% rep(1, ncol(operator))) else NULL
+      op_ones_si <- if (settings$scaling != "none") d1_operator else NULL
 
       eval_stratum_forward <- function(ons_v, dur_v, scale_int_idx = integer(0L),
                                        scale_int_div = numeric(0L), win_div = 1.0,
@@ -3350,15 +3407,40 @@ decon_epoch_regression <- function(
           obs_weights = fw_r, weight_space = w_space,
           ar_rwls_spec = ar_rwls_spec_si
         )
-        sv_op <- hrf_safe_svd(U_op, nu = 0L, nv = ncol(U_op))
-        k_sv <- min(length(sv_op$d), ncol(sv_op$v))
-        if (k_sv < 1L) return(NULL)
-        d_sv <- sv_op$d[seq_len(k_sv)]
-        v_sv <- sv_op$v[, seq_len(k_sv), drop = FALSE]
-        if (max(d_sv) <= 1e-12) return(NULL)
-        keep_sv <- d_sv > 1e-5 * max(d_sv)
-        if (!any(keep_sv)) return(NULL)
-        T_whiten_cached <<- sweep(t(v_sv[, keep_sv, drop = FALSE]), 1L, d_sv[keep_sv], "/")
+        tw_built <- NULL
+        nr_u <- nrow(U_op)
+        nc_u <- ncol(U_op)
+        if (nr_u >= 1L && nc_u >= 32L && all(is.finite(U_op))) {
+          G_op <- if (nr_u >= nc_u) crossprod(U_op) else tcrossprod(U_op)
+          eg_op <- tryCatch(eigen(0.5 * (G_op + t(G_op)), symmetric = TRUE), error = function(e) NULL)
+          if (!is.null(eg_op) && all(is.finite(eg_op$values))) {
+            lam_op <- pmax(eg_op$values, 0.0)
+            if (lam_op[1L] <= 1e-24) return(NULL)
+            cut_op <- 1e-10 * lam_op[1L]
+            margin_op <- 32 * .Machine$double.eps * max(nr_u, nc_u) * lam_op[1L]
+            if (all(abs(lam_op - cut_op) > margin_op)) {
+              keep_op <- which(lam_op > cut_op)
+              if (!length(keep_op)) return(NULL)
+              tw_built <- if (nr_u >= nc_u) {
+                sweep(t(eg_op$vectors[, keep_op, drop = FALSE]), 1L, sqrt(lam_op[keep_op]), "/")
+              } else {
+                crossprod(sweep(eg_op$vectors[, keep_op, drop = FALSE], 2L, lam_op[keep_op], "/"), U_op)
+              }
+            }
+          }
+        }
+        if (is.null(tw_built)) {
+          sv_op <- hrf_safe_svd(U_op, nu = 0L, nv = nc_u)
+          k_sv <- min(length(sv_op$d), ncol(sv_op$v))
+          if (k_sv < 1L) return(NULL)
+          d_sv <- sv_op$d[seq_len(k_sv)]
+          v_sv <- sv_op$v[, seq_len(k_sv), drop = FALSE]
+          if (max(d_sv) <= 1e-12) return(NULL)
+          keep_sv <- d_sv > 1e-5 * max(d_sv)
+          if (!any(keep_sv)) return(NULL)
+          tw_built <- sweep(t(v_sv[, keep_sv, drop = FALSE]), 1L, d_sv[keep_sv], "/")
+        }
+        T_whiten_cached <<- tw_built
         assign(tw_key, T_whiten_cached, envir = global_tw_cache)
         T_whiten_cached
       }
@@ -3621,6 +3703,12 @@ decon_epoch_regression <- function(
       } else {
         NULL
       }
+      B_other_op <- if (!is.null(L_other)) {
+        L_other %*% operator
+      } else {
+        NULL
+      }
+      DG_other_0 <- if (!is.null(L_other)) DG_all_0[, o_idx, drop = FALSE] else NULL
 
       # For duration source_model, estimate baseline firing rate alpha0_hat at lag = 0
       # so differential time-on-task baseline leakage is removed across all lags
@@ -3667,12 +3755,18 @@ decon_epoch_regression <- function(
       DG_tau_list <- vector("list", n_lags)
 
       for (li in seq_len(n_lags)) {
-        # Raw readout operator error variance
+        # Raw readout operator error variance (via exact sparse CSR multiplication)
         S_raw_l <- S_lags[[li]]
-        ok_raw <- rowSums(!is.finite(S_raw_l)) == 0L
+        S_raw_csr_l <- S_lags_csr[[li]]
+        ok_raw <- S_raw_csr_l$ok_rows
+        B_raw_full <- if ((!map_mode && any(ok_raw)) || source_model != "duration") {
+          .sparse_readout_mult(S_raw_csr_l, operator)
+        } else {
+          NULL
+        }
         if (!map_mode && any(ok_raw)) {
           m_raw <- sum(ok_raw)
-          B_raw <- S_raw_l[ok_raw, , drop = FALSE] %*% operator
+          B_raw <- B_raw_full[ok_raw, , drop = FALSE]
           V_raw <- compute_ar1_operator_cov(
             B_raw, rows, ar, center_obs = center_obs,
             obs_weights = fw_r, weight_space = w_space,
@@ -3706,8 +3800,9 @@ decon_epoch_regression <- function(
         DG_tau_list[[li]] <- fw_tau$DG_cent
 
         S_tau <- S_lags_model[[li]]
+        S_mod_csr_l <- S_lags_model_csr[[li]]
         obs_frac_tau <- colSums(G_tau_unc^2) / g2_full_target
-        ok_tau <- (rowSums(!is.finite(S_tau)) == 0L) & is.finite(obs_frac_tau) & (obs_frac_tau >= 0.20)
+        ok_tau <- S_mod_csr_l$ok_rows & is.finite(obs_frac_tau) & (obs_frac_tau >= 0.20)
         ok_tau_list[[li]] <- ok_tau
         Y_clean <- demixed_epochs[[li]][row_span, voxels, drop = FALSE]
         if (any(!ok_tau)) {
@@ -3717,13 +3812,20 @@ decon_epoch_regression <- function(
         if (!any(ok_tau)) next
         m_ok <- sum(ok_tau)
         S_clean_tau <- S_tau[ok_tau, , drop = FALSE]
+        B_tau_ok <- if (source_model != "duration" && !is.null(B_raw_full)) {
+          B_raw_full[ok_tau, , drop = FALSE]
+        } else {
+          .sparse_readout_mult(S_mod_csr_l, operator)[ok_tau, , drop = FALSE]
+        }
 
         if (!is.null(L_other)) {
-          R_other_tau <- S_tau[ok_tau, , drop = FALSE] %*% DG_all_0[, o_idx, drop = FALSE]
+          R_other_tau <- S_tau[ok_tau, , drop = FALSE] %*% DG_other_0
           Y_clean[ok_tau, ] <- Y_clean[ok_tau, , drop = FALSE] - R_other_tau %*% a_other_hat
           S_clean_tau <- S_clean_tau - R_other_tau %*% L_other
+          B_clean_tau <- B_tau_ok - R_other_tau %*% B_other_op
+        } else {
+          B_clean_tau <- B_tau_ok
         }
-        B_clean_tau <- S_clean_tau %*% operator
 
         demix_tau <- if (is_auto_demix_ridge && demix_target_trials && m_ok >= 5L) {
           V_clean_tau <- compute_ar1_operator_cov(
@@ -3926,6 +4028,7 @@ decon_epoch_regression <- function(
                   crossprod(F_lag_means, T_clean_wt)
                 )
                 mu_hat_wt <- mu_lag_act_op %*% act_sub_wt
+                mu_lag_bold_op <- mu_lag_act_op %*% operator
                 for (li in seq_len(n_lags)) {
                   ok_sub_li <- ok_common[ok_tau_list[[li]]]
                   M_li_old <- M_act_list[[li]][ok_sub_li, , drop = FALSE]
@@ -3934,7 +4037,8 @@ decon_epoch_regression <- function(
                   demixed_epochs[[li]][row_span[idx_common], voxels] <-
                     demixed_epochs[[li]][row_span[idx_common], voxels, drop = FALSE] - spill_li %*% mu_hat_wt
                   M_act_list[[li]][ok_sub_li, ] <- M_li_new
-                  B_demix_list[[li]][ok_sub_li, ] <- M_li_new %*% operator
+                  B_demix_list[[li]][ok_sub_li, ] <-
+                    B_demix_list[[li]][ok_sub_li, , drop = FALSE] - spill_li %*% mu_lag_bold_op
                 }
               }
 

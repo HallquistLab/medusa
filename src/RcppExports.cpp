@@ -354,6 +354,22 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// poet_sparse_rows_mult_cpp
+arma::mat poet_sparse_rows_mult_cpp(const Rcpp::IntegerVector& row_ptr, const Rcpp::IntegerVector& col_idx, const Rcpp::NumericVector& val, int n_rows, int n_cols, const arma::mat& X);
+RcppExport SEXP _medusa_poet_sparse_rows_mult_cpp(SEXP row_ptrSEXP, SEXP col_idxSEXP, SEXP valSEXP, SEXP n_rowsSEXP, SEXP n_colsSEXP, SEXP XSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< const Rcpp::IntegerVector& >::type row_ptr(row_ptrSEXP);
+    Rcpp::traits::input_parameter< const Rcpp::IntegerVector& >::type col_idx(col_idxSEXP);
+    Rcpp::traits::input_parameter< const Rcpp::NumericVector& >::type val(valSEXP);
+    Rcpp::traits::input_parameter< int >::type n_rows(n_rowsSEXP);
+    Rcpp::traits::input_parameter< int >::type n_cols(n_colsSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type X(XSEXP);
+    rcpp_result_gen = Rcpp::wrap(poet_sparse_rows_mult_cpp(row_ptr, col_idx, val, n_rows, n_cols, X));
+    return rcpp_result_gen;
+END_RCPP
+}
 // poet_tr_MM_factored_cpp
 arma::mat poet_tr_MM_factored_cpp(const Rcpp::List& Q_list, int m_in);
 RcppExport SEXP _medusa_poet_tr_MM_factored_cpp(SEXP Q_listSEXP, SEXP m_inSEXP) {
@@ -854,6 +870,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_medusa_generate_feature_armadillo", (DL_FUNC) &_medusa_generate_feature_armadillo, 2},
     {"_medusa_mat2df", (DL_FUNC) &_medusa_mat2df, 4},
     {"_medusa_poet_csr_transpose_mult_cpp", (DL_FUNC) &_medusa_poet_csr_transpose_mult_cpp, 6},
+    {"_medusa_poet_sparse_rows_mult_cpp", (DL_FUNC) &_medusa_poet_sparse_rows_mult_cpp, 6},
     {"_medusa_poet_tr_MM_factored_cpp", (DL_FUNC) &_medusa_poet_tr_MM_factored_cpp, 2},
     {"_medusa_poet_build_pair_X_cpp", (DL_FUNC) &_medusa_poet_build_pair_X_cpp, 10},
     {"_medusa_poet_build_pair_X_factored_cpp", (DL_FUNC) &_medusa_poet_build_pair_X_factored_cpp, 8},

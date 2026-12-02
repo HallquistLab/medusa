@@ -4,14 +4,39 @@
 
 * Parcel fits use exact off-diagonal designs unless representative designs are
   estimated to save more than 30 seconds on the single-core reference benchmark.
-  The estimate accounts for distinct designs within each run and component,
-  operator dimensions, and the cost of screening and exact refits. Set
+  The estimate accounts for distinct canonical `(min, max)` designs within each
+  run and component, operator dimensions, and overlap-adjusted non-HAC refit
+  budgets (excluding the common $\le 120$ Bartlett-HAC pairs). Set
   `medusa.poet_rep_min_savings_seconds` to change the time threshold.
   An explicit `medusa.poet_rep_trigger_pairs` option takes precedence and
   retains its original distinct-pair cutoff. Use `Inf` to force exact fitting.
   The fitted model records the selection rule and estimated seconds saved in
   `shared_error_model$rep_diagnostics`. The design discrepancy reported there
-  measures self-pair designs. Cross-parcel error requires comparison to an exact fit.
+  measures self-pair designs, which mathematically upper-bounds cross-parcel
+  tied-design error; realized covariance discrepancy can be compared directly
+  against an exact fit (`medusa.poet_rep_trigger_pairs = Inf`).
+* Accelerated large-panel and multi-lag POET + covariance-regression execution
+  (`R/poet_covreg.R`, `src/poet_covreg.cpp`, `R/diagnose_crossrun_recovery.R`)
+  with zero loss of exact-mode precision:
+  - Replaced full $q_m \times q_m$ `LAPACK dsyev` spectral repairs in Stage E
+    (`poet_extract_psd_factors_cpp()`, $q_m = n_C \cdot n_{\mathrm{lags}} > 512$)
+    with Kronecker-preserving within-parcel lag correlation capping (`0.9998`
+    within parcel vs. `0.98` cross-parcel) and $n_{\mathrm{lags}} \times n_{\mathrm{lags}}$
+    PSD block projection plus a certified 3-tier solver (spike-deflated
+    Block-Krylov negative-tail deflation certified by Cholesky positive-definiteness,
+    strictly-negative `LAPACK dsyevr` MRRR range fallback skipping zero-bulk modes,
+    and `poet_safe_eig_sym()` fallback), avoiding divide-and-conquer `dgesdd`/`dsyevd`.
+  - Added $10^{-14}$ row-space compression (`dsyrk` + `dsyevr`), symmetric
+    half-lag span contractions, and upper-triangular BLAS `dsyrk` updates in
+    `poet_stage_e_component_svec_cpp()` and `poet_build_trial_Ci_cpp()`.
+  - Added canonical `(min, max)` stratum deduplication, boustrophedon 2D tile
+    ordering with 384 MiB cross-band LRU `DenseStratumOps` caching, L2-bounded
+    high-lag strip buffers, and bounded-RAM `RightStratumCache` reuse in Stage C/D
+    pair-design engines (`poet_build_pair_designs_batch_cpp()`,
+    `poet_fit_exact_nonhac_cpp()`).
+  - Replaced dense Stage-2 readout-operator products (`S %*% operator`) and
+    per-stratum whitening SVDs with exact sparse CSR readout multiplication,
+    stratum-hoisted non-target operators, and symmetric Gram eigendecomposition.
 
 ## Epoch regression output
 

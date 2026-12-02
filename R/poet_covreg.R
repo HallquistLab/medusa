@@ -2,38 +2,66 @@
 # LTZ-Gated Continuous Covariance Regression (v3 Architecture)
 # and Post-Hoc Voxel-to-Parcel Panel Aggregation
 #
-# Architectural summary:
-#   1. Stationary spatial error correlation (`poet_shrink_spikes()`, `poet_regularize_cor()`):
-#      Subspace-debiased residual cross-products orthogonal to convolved trial,
-#      duration, and HRF-derivative designs M_s (with exact tr(M_{s_g} M_{s_h})
-#      df correction), Marchenko-Pastur + Tracy-Widom pervasive factor shrinkage
-#      (Fan, Liao & Mincheva, 2013), and Empirical-Bayes idiosyncratic firm
-#      thresholding with PSD correlation projection.
-#   2. Multi-lag Toeplitz & dynamic covariance regression (`medusa_fit_shared_error_covreg()`):
-#      Tukey-Hanning tapered multi-lag error cross-spectra, run-scale EB
-#      harmonization, and Liu-Tang-Zhang (LTZ) spatial-chi-square gated dynamic
-#      variance envelopes across task drive, trial covariates, Step-2 rWLS
-#      transient bursts, and frame-level `variance_confounds` (FD, DVARS, RVT)
-#      with exact Schur-complement baseline restoration when null confound
-#      columns are gated out.
-#   3. Whole-brain scalability (`max_exact_units = 512L`):
-#      Automatically switches from exact P x P mode (`mode = "exact"`, <= 512
-#      units) to a dual-space factor representation (`mode = "lowrank_voxel"`,
-#      > 512 units; using `deconvolution$bold_obs` <= 16,384 voxels or compact
-#      `deconvolution$whitened_sketch` > 16,384 voxels) without allocating V x V
-#      matrices.
-#   4. Panel embeddings & post-hoc aggregation (`aggregate_decon_panel()`):
-#      Embeds Block-PAF per-trial factors (`shared_noise_vec`, `lag_noise_vec`,
-#      `trial_cor_vec`) onto `panel` (preserving pipe-delimited CSV/.csv.gz
-#      round-trips via `medusa_write_table()` / `medusa_read_table()`) so
-#      stacked-panel `decon_connectivity_repair()` and post-hoc voxel-to-parcel
-#      aggregation retain shared-error parity with full operator objects.
+# Computational architecture (Stages A-E):
+#   Stage A (`medusa_fit_shared_error_covreg()`, `R/poet_covreg.R`):
+#     Prewhitens per-run series under stratum AR(p) + Woodbury rWLS observation
+#     weights (reusing Woodbury SVDs by unique AR vector), projects out convolved
+#     condition/HRF-derivative/drift and top trial-design subspaces M_s = I - Q_s Q_s^T
+#     via Gram eigendecomposition with SVD boundary fallback (`.hrf_design_space()`,
+#     `.poet_top_left_basis()`), harmonizes cross-run noise scales via Empirical
+#     Bayes (`run_scale`), immediately evaluates exact factored degrees-of-freedom
+#     overlaps tr(M_a M_b) (`poet_tr_MM_factored_cpp()`), and frees Q_s lists.
+#   Stage B (`poet_shrink_spikes()`, `poet_regularize_cor()`):
+#     Forms df-debiased correlation `R0_debiased`, shrinks delocalized spikes above
+#     the Marchenko-Pastur + Tracy-Widom bulk edge (Fan, Liao & Mincheva, 2013),
+#     applies Fisher-z firm thresholding (`S_local`) with PSD correlation projection,
+#     and partitions active support (`|R_poet| > 1e-3`) into connected components.
+#   Stage C (`src/poet_covreg.cpp`, `.poet_rep_savings_seconds()`, `.poet_cluster_design_space()`):
+#     Evaluates exact diagonal signature designs (`X_diag_cache`), selects `gamma_obs`
+#     and the multi-lag portmanteau gate `w_res_global` strictly from exact diagonals,
+#     and dispatches off-diagonal C++ pair batches dynamically between a hoisted
+#     factored engine (`LeftStratumCache` + 192 MiB `RightStratumCache`) and a
+#     2D-tiled dense BLAS engine (`run_dense_pair_tiles()`, boustrophedon tile order,
+#     384 MiB cross-band LRU `DenseStratumOps` cache, L2-bounded high-lag strip
+#     buffers, canonical `(min, max)` symmetry). Off-diagonal pairs are fit 100%
+#     exactly unless hybrid representative screening plus selective exact refitting
+#     is estimated to save > 30 s on the single-core reference calibration
+#     (`medusa.poet_rep_min_savings_seconds`, overridable via `medusa.poet_rep_trigger_pairs`,
+#     recorded in `rep_diagnostics`; calibrated using within-run canonical `(min, max)`
+#     deduplication, excluding common <= 120 HAC pairs, and overlap-adjusted
+#     multi-envelope promotion `1 + 0.45 * (M_dyn - 1)`). When hybrid mode triggers,
+#     Ward + weighted-PAM medoids in tied `X_diag` Gram space upper-bound cross-pair
+#     relative design error (`<= 0.025` target) and `poet_build_Xty_bulk_cpp()`
+#     contracts all P x P right-hand sides via blocked BLAS.
+#   Stage D (`poet_fit_pair_batch_cpp()`, `poet_fit_exact_nonhac_cpp()`):
+#     Screens non-HAC pairs in Pass 1 and promotes to 100% exact streaming C++ refits
+#     in Pass 2: all <= 120 strongest-|R| Bartlett-HAC pairs, top `|S_local|` pairs,
+#     top unsigned/signed |Z| LTZ gate-driving pairs per dynamic envelope, and outlier
+#     parcels. Applies LTZ spatial-chi-square firm gating across task, covariate,
+#     rWLS, and `variance_confounds` envelopes with exact Schur-complement baseline
+#     restoration, dynamic PSD cone headrooms, and 256-point Tukey-Hanning FFT tapering.
+#   Stage E (`poet_stage_e_stratum_moments_cpp()`, `poet_stage_e_component_svec_cpp()`,
+#            `poet_extract_psd_factors_cpp()`, `aggregate_decon_panel()`):
+#     Streams exact per-trial SEs, `trial_cor_vec`, and `lag_noise_vec`, builds per-trial
+#     q_m x q_m (`q_m = n_C * n_lags`) covariance blocks via 1e-14 row-space compression
+#     (`dsyrk` + Rayleigh-bounded positive-range MRRR `dsyevr` skipping exact zeros),
+#     symmetric half-lag spans, and split non-zero upper-triangular `dsyrk` updates,
+#     and extracts `shared_noise_vec` via 3-iteration Block-PAF. On multi-lag blocks
+#     (`q_m > 512`), preserves Kronecker PSD structure (`0.9998` within-parcel lag cap
+#     vs. `0.98` cross-parcel cap with `n_lags x n_lags` Cholesky/PSD block guards) and
+#     repairs cross-parcel indefiniteness via a certified 3-tier solver: Tier 1
+#     spike-deflated Block-Krylov negative-tail deflation certified by `arma::chol`,
+#     Tier 2 strictly-negative `(vl, -2e-5]` MRRR `dsyevr` skipping zero-bulk modes,
+#     and Tier 3 `poet_safe_eig_sym()` `dsyev` fallback (never invoking LAPACK
+#     divide-and-conquer `dgesdd`/`dsyevd`). Above `max_exact_units = 512L`,
+#     automatically switches to `mode = "lowrank_voxel"` (`bold_obs` <= 16,384 voxels;
+#     `whitened_sketch` > 16,384 voxels) without allocating V x V matrices.
 
 .poet_top_left_basis <- function(X, sv_tol, rk_max) {
   m <- nrow(X)
   p <- ncol(X)
   if (!m || !p) return(list(U = matrix(0, m, 0L), n_want = 0L, rk = 0L))
-  if (all(is.finite(X)) && sv_tol >= 1e-4) {
+  if (all(is.finite(X)) && sv_tol >= 1e-2) {
     G <- if (p <= m) crossprod(X) else tcrossprod(X)
     eg <- tryCatch(eigen(G, symmetric = TRUE), error = function(e) NULL)
     if (!is.null(eg) && all(is.finite(eg$values))) {
@@ -986,8 +1014,10 @@ medusa_eval_sem_bilinear_mat <- function(U_L, U_R, V_L, V_R, rs_sem, sem, g, h) 
   savings <- 0
   for (r in seq_along(run_store)) {
     rs <- run_store[[r]]
-    a <- s_mat[left, r]
-    b <- s_mat[right, r]
+    a_raw <- s_mat[left, r]
+    b_raw <- s_mat[right, r]
+    a <- pmin(a_raw, b_raw)
+    b <- pmax(a_raw, b_raw)
     # Ignoring same-stratum work is conservative. The manual pair override uses
     # its original count of distinct cross-signature pairs across all runs.
     distinct <- a != b & !duplicated(data.frame(component, a, b))
@@ -1281,6 +1311,7 @@ medusa_fit_shared_error_covreg <- function(
     nuis_r <- hrf_combine_run_nuisance(nuis_raw_r, pcs_cov_r, n)
     z_r_base <- cbind(intercept = 1, trend = seq(-1, 1, length.out = n), nuis_r)
     mask_bool <- seq_len(n) %in% rows
+    dct_cols_r <- hrf_build_dct_drift_cols(n, tr, m, highpass_sec = 128.0)
 
     sc_df <- deconvolution$scaling[[r]]
     valid_vox <- sc_df$status == "ok"
@@ -1414,7 +1445,10 @@ medusa_fit_shared_error_covreg <- function(
       if (source_model == "window" && all(dur_proj[t_idx] <= 0.0)) dur_proj[t_idx] <- w_src
       ev_eff$duration <- dur_proj
 
-      md_s <- hrf_build_noise_mean_design(n, ev_eff, tr, offset, k_vec, z_r_base, mask_bool)
+      md_s <- hrf_build_noise_mean_design(
+        n, ev_eff, tr, offset, k_vec, z_r_base, mask_bool,
+        dct_cols = dct_cols_r, compute_df = FALSE
+      )
       x_gls <- md_s$design[rows, , drop = FALSE]
       is_extra_only <- FALSE
       x_tr_in <- if (!isTRUE(md_s$used_trial_design) && !is.null(md_s$trial_design) && ncol(md_s$trial_design) > 0L) {
@@ -1721,13 +1755,17 @@ medusa_fit_shared_error_covreg <- function(
     }
 
     df_u_tot <- df_u_tot + mean(df_strata)
+    u_base_r_pre <- if (exact_mode) unique(rep_si_by_s) else integer(0L)
+    tr_MM_base_pre <- if (exact_mode) poet_tr_MM_factored_cpp(Q_strata[u_base_r_pre], m) else NULL
+    Q_strata <- NULL
     run_store[[r]] <- list(
       orig_r = r, m = m, rows = rows, m_target = m_target,
       E = E_unit, E_rob = E_rob_unit, E_vox_full = E_vox_full, vox_sketch = vox_sketch_r,
       s2_raw_u = s2_raw_u, s2_rob_u = s2_rob_u, s_blk_u = s_blk_u, df_unit_v = df_unit_v,
       parcel_idio_s2 = parcel_idio_s2,
       s_idx = s_idx_by_unit, s_base_idx = s_base_by_unit, rep_si_by_s = rep_si_by_s, S_cnt = S_cnt,
-      Q_strata = Q_strata, op_fac_strata = op_fac_strata, W_tilde_0_csr_strata = W_tilde_0_csr_strata,
+      tr_MM_base = tr_MM_base_pre, u_base_r = u_base_r_pre,
+      op_fac_strata = op_fac_strata, W_tilde_0_csr_strata = W_tilde_0_csr_strata,
       fw_eff = fw_eff, has_rwls_w = has_rwls_w, rwls_w_sp = rwls_w_sp,
       e_task = e_task, E_cov_env = E_cov_env,
       fw_vec = fw_vec_r, vc_raw_mat = vc_raw_mat, saturated = any(sat_strata),
@@ -1835,6 +1873,7 @@ medusa_fit_shared_error_covreg <- function(
     rows_use_e <- if (length(rows) == m) as.integer(rows) else seq_len(m)
 
     mix_csr_cache <- new.env(parent = emptyenv())
+    wb_ar_cache <- new.env(parent = emptyenv())
     get_mix_csr <- function(ms) {
       mk <- as.character(ms$key)[1L]
       if (exists(mk, envir = mix_csr_cache, inherits = FALSE)) {
@@ -1893,14 +1932,31 @@ medusa_fit_shared_error_covreg <- function(
         if (identical(rs$rwls_w_sp, "innovation") || (!has_ar1 && !has_psi) || m == 1L) {
           rwls_mode <- "scale"
         } else if (!is.null(E_s_w_e)) {
-          A_mat <- hrf_apply_whitening(E_s_w_e, rows_use_e, ar_op, unit_marginal = TRUE)
-          sv_a <- hrf_safe_svd(A_mat, nv = 0L)
-          pos_a <- sv_a$d > 1e-12
-          if (any(pos_a)) {
+          ar_key_e <- paste(sprintf("%.12g", ar_op), collapse = ",")
+          wb_ent <- if (exists(ar_key_e, envir = wb_ar_cache, inherits = FALSE)) {
+            get(ar_key_e, envir = wb_ar_cache, inherits = FALSE)
+          } else {
+            A_mat <- hrf_apply_whitening(E_s_w_e, rows_use_e, ar_op, unit_marginal = TRUE)
+            sv_a <- hrf_safe_svd(A_mat, nv = 0L)
+            pos_a <- sv_a$d > 1e-12
+            ent_new <- if (any(pos_a)) {
+              list(
+                has_wb = TRUE,
+                ua = sv_a$u[, pos_a, drop = FALSE],
+                grow = sqrt(1.0 + sv_a$d[pos_a]^2) - 1.0,
+                inv_fac = 1.0 / sqrt(1.0 + sv_a$d[pos_a]^2) - 1.0
+              )
+            } else {
+              list(has_wb = FALSE)
+            }
+            assign(ar_key_e, ent_new, envir = wb_ar_cache)
+            ent_new
+          }
+          if (isTRUE(wb_ent$has_wb)) {
             rwls_mode <- "woodbury"
-            ua_si <- sv_a$u[, pos_a, drop = FALSE]
-            grow_a_si <- sqrt(1.0 + sv_a$d[pos_a]^2) - 1.0
-            inv_fac_a_si <- 1.0 / sqrt(1.0 + sv_a$d[pos_a]^2) - 1.0
+            ua_si <- wb_ent$ua
+            grow_a_si <- wb_ent$grow
+            inv_fac_a_si <- wb_ent$inv_fac
           }
         }
       }
@@ -2118,11 +2174,10 @@ medusa_fit_shared_error_covreg <- function(
                          nrow = length(sup_idx), ncol = P)
         S_blocked_diag <- S_blocked_diag + colSums((1.0 - w_sup2) * ex_sup)
       }
-      u_base_r <- unique(rs$rep_si_by_s)
-      tr_MM_base <- poet_tr_MM_factored_cpp(rs$Q_strata[u_base_r], rs$m)
-      map_base_r <- match(rs$rep_si_by_s, u_base_r)
-      tr_MM <- tr_MM_base[map_base_r, map_base_r, drop = FALSE]
-      run_store[[r]]$Q_strata <- NULL
+      map_base_r <- match(rs$rep_si_by_s, rs$u_base_r)
+      tr_MM <- rs$tr_MM_base[map_base_r, map_base_r, drop = FALSE]
+      run_store[[r]]$tr_MM_base <- NULL
+      run_store[[r]]$u_base_r <- NULL
       s_safe <- ifelse(is.na(rs$s_idx) | rs$s_idx < 1L, 1L, rs$s_idx)
       S_den_1lag <- S_den_1lag + tr_MM[s_safe, s_safe, drop = FALSE]
       if (any(rs$parcel_idio_s2 > 0)) {
@@ -2393,13 +2448,16 @@ medusa_fit_shared_error_covreg <- function(
     if (is.null(rep_trigger_pairs)) {
       stopifnot(is.numeric(rep_min_savings_seconds), length(rep_min_savings_seconds) == 1L,
                 !is.na(rep_min_savings_seconds), rep_min_savings_seconds >= 0)
-      # Allow for all HAC, local, outlier, and signed/unsigned top-Z promotions
-      # before clustering. The actual sets can overlap substantially.
+      # Allow for local, outlier, and signed/unsigned top-Z non-HAC promotions
+      # before clustering (HAC pairs are common to both exact and rep modes).
       cap <- function(x) if (is.null(x) || !is.finite(x)) Inf else max(0, trunc(x))
       top_z <- cap(rep_exact_topz_per_cov)
       signed_z <- if (top_z > 0) max(10, ceiling(top_z / 2)) else 0
-      refit_budget <- 120 + cap(rep_exact_local_max) + cap(rep_exact_outlier_max) +
-        M_dyn * ((1 + as.integer(length(vc_col_idx) > 0L)) * top_z + signed_z)
+      # Top-|Z|, local, and outlier promotions overlap across correlated envelopes
+      # and with the 120 common HAC pairs (~0.45 marginal increment per extra envelope).
+      eff_cov_mult <- if (M_dyn <= 1L) as.numeric(M_dyn) else 1.0 + 0.45 * (M_dyn - 1.0)
+      refit_budget <- 0.75 * (cap(rep_exact_local_max) + cap(rep_exact_outlier_max)) +
+        eff_cov_mult * ((1 + as.integer(length(vc_col_idx) > 0L)) * top_z + signed_z)
       estimated_savings <- .poet_rep_savings_seconds(
         run_store, s_mat, sig_idx, active_off, comp_list, rep_max_groups, refit_budget,
         M_dyn, L_max, use_mlag

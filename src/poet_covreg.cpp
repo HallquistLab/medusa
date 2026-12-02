@@ -1,3 +1,27 @@
+// High-performance C++/BLAS kernels for MEDuSA's Subspace-Debiased Adaptive-POET
+// and Multi-Lag / LTZ-Gated Dynamic Covariance-Regression Engine (`R/poet_covreg.R`):
+//   1. Sparse CSR readout & prewhitening operators (`poet_sparse_rows_mult_cpp()`,
+//      `poet_csr_transpose_mult_cpp()`, `poet_tr_MM_factored_cpp()`).
+//   2. Adaptive factored (`LeftStratumCache` + 192 MiB `RightStratumCache`, idempotent
+//      diagonal `M_A^2 = M_A` fast path) vs. 2D-tiled dense BLAS (`DenseStratumOps`,
+//      boustrophedon tile order, 384 MiB cross-band LRU cache, L2-bounded high-lag
+//      strip buffers, canonical `(min, max)` symmetry) pair-design & streaming exact
+//      refit engines (`poet_build_pair_designs_batch_cpp()`, `poet_fit_exact_nonhac_cpp()`).
+//   3. Blocked BLAS cross-product contraction (`poet_build_Xty_bulk_cpp()`) and
+//      vectorized pair screening (`poet_fit_pair_batch_cpp()`).
+//   4. Stage E trial covariance assembly (`poet_stage_e_component_svec_cpp()`,
+//      `poet_build_trial_Ci_cpp()`): 1e-14 row-space compression (`dsyrk` +
+//      Rayleigh-bounded positive-range MRRR `dsyevr` skipping exact zeros),
+//      symmetric half-lag contractions, and split non-zero upper-triangular `dsyrk`.
+//   5. Certified Block-PAF factor extraction (`extract_psd_factors_inplace()`,
+//      `poet_extract_psd_factors_cpp()`): Kronecker-preserving within-parcel lag
+//      correlation cap (`0.9998` within parcel vs. `0.98` cross-parcel with
+//      `n_lags x n_lags` Cholesky/PSD block guards) plus a 3-tier indefinite repair
+//      for `q_m > 512` (Tier 1 spike-deflated Block-Krylov certified by `arma::chol`,
+//      Tier 2 strictly-negative `(vl, -2e-5]` MRRR `dsyevr` skipping zero-bulk modes,
+//      Tier 3 `poet_safe_eig_sym()` `dsyev` fallback). Strictly single-threaded and
+//      free of LAPACK divide-and-conquer (`dgesdd` / `dsyevd`).
+
 #include "medusa.h"
 #include <algorithm>
 #include <cmath>
@@ -5,6 +29,39 @@
 #include <cstring>
 #include <limits>
 #include <vector>
+
+#if !defined(ARMA_BLAS_CAPITALS)
+  #define medusa_dsyevr dsyevr
+#else
+  #define medusa_dsyevr DSYEVR
+#endif
+
+extern "C" {
+#if defined(ARMA_USE_FORTRAN_HIDDEN_ARGS)
+  void arma_fortran(medusa_dsyevr)(
+      const char* jobz, const char* range, const char* uplo,
+      const arma::blas_int* n, double* a, const arma::blas_int* lda,
+      const double* vl, const double* vu,
+      const arma::blas_int* il, const arma::blas_int* iu,
+      const double* abstol, arma::blas_int* m, double* w,
+      double* z, const arma::blas_int* ldz, arma::blas_int* isuppz,
+      double* work, const arma::blas_int* lwork,
+      arma::blas_int* iwork, const arma::blas_int* liwork,
+      arma::blas_int* info,
+      arma::blas_len jobz_len, arma::blas_len range_len, arma::blas_len uplo_len);
+#else
+  void arma_fortran(medusa_dsyevr)(
+      const char* jobz, const char* range, const char* uplo,
+      const arma::blas_int* n, double* a, const arma::blas_int* lda,
+      const double* vl, const double* vu,
+      const arma::blas_int* il, const arma::blas_int* iu,
+      const double* abstol, arma::blas_int* m, double* w,
+      double* z, const arma::blas_int* ldz, arma::blas_int* isuppz,
+      double* work, const arma::blas_int* lwork,
+      arma::blas_int* iwork, const arma::blas_int* liwork,
+      arma::blas_int* info);
+#endif
+}
 
 namespace {
 
@@ -665,6 +722,113 @@ inline bool poet_safe_eig_sym(arma::vec& eigval, arma::mat& eigvec, const arma::
   return false;
 }
 
+inline void blas_syrk_upper(
+    char trans,
+    arma::uword n,
+    arma::uword k,
+    double alpha,
+    const double* a_ptr,
+    arma::uword lda,
+    double beta,
+    double* c_ptr,
+    arma::uword ldc
+) {
+  if (n == 0) return;
+  if (k == 0 || alpha == 0.0) {
+    if (beta == 0.0) {
+      for (arma::uword j = 0; j < n; ++j) {
+        std::memset(c_ptr + j * ldc, 0, static_cast<std::size_t>(j + 1) * sizeof(double));
+      }
+    } else if (beta != 1.0) {
+      for (arma::uword j = 0; j < n; ++j) {
+        double* col = c_ptr + j * ldc;
+        for (arma::uword i = 0; i <= j; ++i) col[i] *= beta;
+      }
+    }
+    return;
+  }
+  const char uplo = 'U';
+  const arma::blas_int n_b = static_cast<arma::blas_int>(n);
+  const arma::blas_int k_b = static_cast<arma::blas_int>(k);
+  const arma::blas_int lda_b = static_cast<arma::blas_int>(std::max<arma::uword>(1, lda));
+  const arma::blas_int ldc_b = static_cast<arma::blas_int>(std::max<arma::uword>(1, ldc));
+  arma::blas::syrk<double>(&uplo, &trans, &n_b, &k_b, &alpha, a_ptr, &lda_b, &beta, c_ptr, &ldc_b);
+}
+
+inline void mirror_upper_to_lower_inplace(arma::mat& M) {
+  const arma::uword n = M.n_rows;
+  for (arma::uword j = 0; j < n; ++j) {
+    const double* cj = M.colptr(j);
+    for (arma::uword i = 0; i < j; ++i) {
+      M(j, i) = cj[i];
+    }
+  }
+}
+
+// Symmetric eigendecomposition via LAPACK MRRR (dsyevr, never divide-and-conquer dsyevd/dlaed2).
+// Supports either full spectrum ('A') or upper-bounded interval (vl, vu] ('V') for fast negative-tail repair.
+inline bool lapack_syevr_impl(
+    arma::vec& eigval,
+    arma::mat& eigvec,
+    const arma::mat& X,
+    bool range_val,
+    double vl,
+    double vu
+) {
+  const arma::uword n = X.n_rows;
+  if (n == 0 || X.n_cols != n || !X.is_finite()) return false;
+  arma::mat A = X;
+  const char jobz = 'V';
+  const char range = range_val ? 'V' : 'A';
+  const char uplo = 'U';
+  const arma::blas_int n_l = static_cast<arma::blas_int>(n);
+  const arma::blas_int lda = n_l;
+  const arma::blas_int il = 1, iu = n_l;
+  const double abstol = 0.0;
+  arma::blas_int m_found = 0;
+  arma::vec w_buf(n);
+  arma::mat z_buf(n, n);
+  std::vector<arma::blas_int> isuppz(static_cast<std::size_t>(2 * std::max<arma::uword>(1, n)));
+  double work_q = 0.0;
+  arma::blas_int iwork_q = 0;
+  arma::blas_int lwork = -1, liwork = -1, info = 0;
+
+#if defined(ARMA_USE_FORTRAN_HIDDEN_ARGS)
+  arma_fortran(medusa_dsyevr)(&jobz, &range, &uplo, &n_l, A.memptr(), &lda,
+                              &vl, &vu, &il, &iu, &abstol, &m_found, w_buf.memptr(),
+                              z_buf.memptr(), &n_l, isuppz.data(),
+                              &work_q, &lwork, &iwork_q, &liwork, &info, 1, 1, 1);
+#else
+  arma_fortran(medusa_dsyevr)(&jobz, &range, &uplo, &n_l, A.memptr(), &lda,
+                              &vl, &vu, &il, &iu, &abstol, &m_found, w_buf.memptr(),
+                              z_buf.memptr(), &n_l, isuppz.data(),
+                              &work_q, &lwork, &iwork_q, &liwork, &info);
+#endif
+  if (info != 0) return false;
+  lwork = std::max<arma::blas_int>(static_cast<arma::blas_int>(26 * n), static_cast<arma::blas_int>(work_q) + 1);
+  liwork = std::max<arma::blas_int>(static_cast<arma::blas_int>(10 * n), iwork_q + 1);
+  std::vector<double> work(static_cast<std::size_t>(lwork));
+  std::vector<arma::blas_int> iwork(static_cast<std::size_t>(liwork));
+
+#if defined(ARMA_USE_FORTRAN_HIDDEN_ARGS)
+  arma_fortran(medusa_dsyevr)(&jobz, &range, &uplo, &n_l, A.memptr(), &lda,
+                              &vl, &vu, &il, &iu, &abstol, &m_found, w_buf.memptr(),
+                              z_buf.memptr(), &n_l, isuppz.data(),
+                              work.data(), &lwork, iwork.data(), &liwork, &info, 1, 1, 1);
+#else
+  arma_fortran(medusa_dsyevr)(&jobz, &range, &uplo, &n_l, A.memptr(), &lda,
+                              &vl, &vu, &il, &iu, &abstol, &m_found, w_buf.memptr(),
+                              z_buf.memptr(), &n_l, isuppz.data(),
+                              work.data(), &lwork, iwork.data(), &liwork, &info);
+#endif
+  if (info != 0 || m_found < 0 || static_cast<arma::uword>(m_found) > n) return false;
+  const arma::uword mf = static_cast<arma::uword>(m_found);
+  if (!range_val && mf != n) return false;
+  eigval = (mf > 0) ? w_buf.head(mf) : arma::vec();
+  eigvec = (mf > 0) ? z_buf.cols(0, mf - 1) : arma::mat(n, 0);
+  return eigval.is_finite() && eigvec.is_finite();
+}
+
 inline arma::mat damped_sym_inv(const arma::mat& A, double ridge) {
   if (A.n_rows == 0 || A.n_cols == 0) {
     return arma::mat(A.n_rows, A.n_cols);
@@ -747,6 +911,25 @@ arma::mat poet_csr_transpose_mult_cpp(
     static_cast<arma::uword>(std::max(0, n_cols))
   );
   return csr_trans_mult_dense(W, X);
+}
+
+// [[Rcpp::export]]
+arma::mat poet_sparse_rows_mult_cpp(
+    const Rcpp::IntegerVector& row_ptr,
+    const Rcpp::IntegerVector& col_idx,
+    const Rcpp::NumericVector& val,
+    int n_rows,
+    int n_cols,
+    const arma::mat& X
+) {
+  const CsrMat S = parse_csr_components(
+    row_ptr, col_idx, val,
+    static_cast<arma::uword>(std::max(0, n_rows)),
+    static_cast<arma::uword>(std::max(0, n_cols))
+  );
+  arma::mat out;
+  csr_mult_dense_into(S, X, out);
+  return out;
 }
 
 // [[Rcpp::export]]
@@ -1227,6 +1410,16 @@ inline void populate_left_stratum_cache(
   }
 }
 
+struct RightStratumCache {
+  StratumFactors sf;
+  bool has_j_obs = false;
+  bool has_j_ug = false;
+  bool has_j_uh = false;
+  std::vector<arma::mat> J_QB_obs;
+  std::vector<arma::mat> J_UGB;
+  std::vector<arma::mat> J_UHB;
+};
+
 struct PairDesignScratch {
   std::vector<arma::mat> J_QB_obs;
   std::vector<arma::mat> J_UGB;
@@ -1245,7 +1438,8 @@ inline void fill_pair_X_from_ctx(
     const LeftStratumCache& lc,
     const StratumFactors& B,
     arma::mat& X_out,
-    PairDesignScratch& ws
+    PairDesignScratch& ws,
+    RightStratumCache* rc_opt = nullptr
 ) {
   const arma::uword m = ctx.m;
   const arma::uword L_max = ctx.L_max;
@@ -1259,17 +1453,28 @@ inline void fill_pair_X_from_ctx(
   const bool reuse_sym_J = same_ab && ctx.all_pd_sym;
   const double inv_sqrt2 = 1.0 / std::sqrt(2.0);
   const std::vector<arma::mat>& Jt_QA_obs = lc.Jt_QA_obs;
-  if (!reuse_sym_J) {
+  const std::vector<arma::mat>* J_QB_ptr = nullptr;
+  if (reuse_sym_J) {
+    J_QB_ptr = &Jt_QA_obs;
+  } else if (rc_opt != nullptr) {
+    if (!rc_opt->has_j_obs) {
+      fill_J_V_list_spans_into(B.Q, ctx.spans_obs, m, L_max, rc_opt->J_QB_obs);
+      rc_opt->has_j_obs = true;
+    }
+    J_QB_ptr = &rc_opt->J_QB_obs;
+  } else {
     fill_J_V_list_spans_into(B.Q, ctx.spans_obs, m, L_max, ws.J_QB_obs);
+    J_QB_ptr = &ws.J_QB_obs;
   }
-  const std::vector<arma::mat>& J_QB_obs = reuse_sym_J ? Jt_QA_obs : ws.J_QB_obs;
+  const std::vector<arma::mat>& J_QB_obs = *J_QB_ptr;
 
   // Column 0: C0 = M_A * M_B = I_m - Q_A Q_A^T - (Q_B - Q_A (Q_A^T Q_B)) Q_B^T
-  {
-    X_out.col(0) = lc.c0_A;
+  // When A == B, Q_A^T Q_A = I => X2_0 = 0 identically (idempotency M_A^2 = M_A).
+  X_out.col(0) = lc.c0_A;
+  if (!same_ab && B.Q.n_cols > 0) {
     double* c0 = X_out.colptr(0);
     ws.X2_0 = B.Q;
-    if (A.Q.n_cols > 0 && B.Q.n_cols > 0) {
+    if (A.Q.n_cols > 0) {
       ws.M_small = A.Q.t() * B.Q;
       ws.X2_0 -= A.Q * ws.M_small;
     }
@@ -1303,12 +1508,22 @@ inline void fill_pair_X_from_ctx(
       const arma::mat& VGB = B.has_woodbury ? B.VG : B.Q;
 
       const std::vector<arma::mat>& Jt_UGA = A.has_woodbury ? lc.Jt_UGA : Jt_QA_obs;
-      if (B.has_woodbury && !reuse_sym_J) {
+      const std::vector<arma::mat>* J_UGB_ptr = nullptr;
+      if (!B.has_woodbury) {
+        J_UGB_ptr = &J_QB_obs;
+      } else if (reuse_sym_J) {
+        J_UGB_ptr = &Jt_UGA;
+      } else if (rc_opt != nullptr) {
+        if (!rc_opt->has_j_ug) {
+          fill_J_V_list_spans_into(UGB, ctx.spans_obs, m, L_max, rc_opt->J_UGB);
+          rc_opt->has_j_ug = true;
+        }
+        J_UGB_ptr = &rc_opt->J_UGB;
+      } else {
         fill_J_V_list_spans_into(UGB, ctx.spans_obs, m, L_max, ws.J_UGB);
+        J_UGB_ptr = &ws.J_UGB;
       }
-      const std::vector<arma::mat>& J_UGB = B.has_woodbury
-        ? (reuse_sym_J ? Jt_UGA : ws.J_UGB)
-        : J_QB_obs;
+      const std::vector<arma::mat>& J_UGB = *J_UGB_ptr;
 
       for (arma::uword jj = 0; jj < ctx.act_j_inn.size(); ++jj) {
         const arma::uword j = ctx.act_j_inn[jj];
@@ -1335,23 +1550,29 @@ inline void fill_pair_X_from_ctx(
       for (arma::uword k = 0; k < ctx.adj_idx0.n_elem; ++k) {
         const arma::uword i0 = ctx.adj_idx0(k);
         if (i0 + 1 < m) {
-          accum_csr_f_csr_entry(A.W_b, B.W_b, i0 + 1, i0, inv_sqrt2, m + i0, col_obs_base, ctx.act_j_obs, ctx.f_dyn_obs, X_out);
-          accum_csr_f_csr_entry(A.W_b, B.W_b, i0, i0 + 1, inv_sqrt2, m + i0, col_obs_base, ctx.act_j_obs, ctx.f_dyn_obs, X_out);
+          if (same_ab) {
+            accum_csr_f_csr_entry(A.W_b, B.W_b, i0 + 1, i0, 2.0 * inv_sqrt2, m + i0, col_obs_base, ctx.act_j_obs, ctx.f_dyn_obs, X_out);
+          } else {
+            accum_csr_f_csr_entry(A.W_b, B.W_b, i0 + 1, i0, inv_sqrt2, m + i0, col_obs_base, ctx.act_j_obs, ctx.f_dyn_obs, X_out);
+            accum_csr_f_csr_entry(A.W_b, B.W_b, i0, i0 + 1, inv_sqrt2, m + i0, col_obs_base, ctx.act_j_obs, ctx.f_dyn_obs, X_out);
+          }
         }
       }
       if (L_max >= 2) {
         for (arma::uword dp = 2; dp <= L_max; ++dp) {
-          const arma::umat& pd = ctx.lag_pairs0[dp - 1];
-          const double N_d = 0.5 * static_cast<double>(pd.n_rows);
-          if (N_d > 0.0) {
-            const double wt_d = 1.0 / std::sqrt(2.0 * N_d);
-            const arma::uword obs_r = 2 * m - 1 + (dp - 2);
-            for (arma::uword r = 0; r < pd.n_rows; ++r) {
-              const arma::uword i1 = pd(r, 0);
-              const arma::uword i2 = pd(r, 1);
-              if (i1 < m && i2 < m) {
-                accum_csr_f_csr_entry(A.W_b, B.W_b, i1, i2, wt_d, obs_r, col_obs_base, ctx.act_j_obs, ctx.f_dyn_obs, X_out);
-              }
+          const double wt_d = ctx.wt_hi[dp - 2];
+          if (wt_d <= 0.0) continue;
+          const arma::uword obs_r = 2 * m - 1 + (dp - 2);
+          const std::vector<LagSpan>& sp_obs = ctx.spans_obs[dp - 1];
+          const bool half_sym = same_ab && ctx.all_pd_sym && !ctx.pd_has_diag[dp - 1];
+          for (std::size_t s = 0; s < sp_obs.size(); ++s) {
+            const arma::uword s0 = sp_obs[s].s0;
+            const arma::uword s1 = sp_obs[s].s1;
+            if (half_sym && s0 > s1) continue;
+            const double wt_eff = (half_sym && s0 < s1) ? (2.0 * wt_d) : wt_d;
+            const arma::uword len = sp_obs[s].len;
+            for (arma::uword k = 0; k < len; ++k) {
+              accum_csr_f_csr_entry(A.W_b, B.W_b, s0 + k, s1 + k, wt_eff, obs_r, col_obs_base, ctx.act_j_obs, ctx.f_dyn_obs, X_out);
             }
           }
         }
@@ -1363,12 +1584,22 @@ inline void fill_pair_X_from_ctx(
       const arma::mat& VHB = B.VH;
 
       const std::vector<arma::mat>& Jt_UHA = A.has_woodbury ? lc.Jt_UHA : Jt_QA_obs;
-      if (B.has_woodbury && !reuse_sym_J) {
+      const std::vector<arma::mat>* J_UHB_ptr = nullptr;
+      if (!B.has_woodbury) {
+        J_UHB_ptr = &J_QB_obs;
+      } else if (reuse_sym_J) {
+        J_UHB_ptr = &Jt_UHA;
+      } else if (rc_opt != nullptr) {
+        if (!rc_opt->has_j_uh) {
+          fill_J_V_list_spans_into(UHB, ctx.spans_obs, m, L_max, rc_opt->J_UHB);
+          rc_opt->has_j_uh = true;
+        }
+        J_UHB_ptr = &rc_opt->J_UHB;
+      } else {
         fill_J_V_list_spans_into(UHB, ctx.spans_obs, m, L_max, ws.J_UHB);
+        J_UHB_ptr = &ws.J_UHB;
       }
-      const std::vector<arma::mat>& J_UHB = B.has_woodbury
-        ? (reuse_sym_J ? Jt_UHA : ws.J_UHB)
-        : J_QB_obs;
+      const std::vector<arma::mat>& J_UHB = *J_UHB_ptr;
 
       for (arma::uword jj = 0; jj < ctx.act_j_obs.size(); ++jj) {
         const arma::uword j = ctx.act_j_obs[jj];
@@ -1381,11 +1612,17 @@ inline void fill_pair_X_from_ctx(
         }
 
         if (UHB.n_cols > 0) {
-          copy_scale_cols_into(VHB, fk, ws.EB);
-          csr_mult_dense_into(A.W_b, ws.EB, ws.X2_obs);
-          if (UHA.n_cols > 0) {
-            ws.M_small = VHA.t() * ws.EB;
+          if (same_ab && UHA.n_cols > 0) {
+            ws.X2_obs = ws.WB_EA;
+            ws.M_small = VHA.t() * lc.EA_list[jj];
             ws.X2_obs -= UHA * ws.M_small;
+          } else {
+            copy_scale_cols_into(VHB, fk, ws.EB);
+            csr_mult_dense_into(A.W_b, ws.EB, ws.X2_obs);
+            if (UHA.n_cols > 0) {
+              ws.M_small = VHA.t() * ws.EB;
+              ws.X2_obs -= UHA * ws.M_small;
+            }
           }
           subtract_uv_obs(co, ws.X2_obs, UHB, J_UHB, false, ctx.adj_idx0, ctx.lag_pairs0, m, L_max, ctx.adj_is_contig);
         }
@@ -1426,8 +1663,10 @@ inline DenseStratumOps build_dense_stratum_ops(
 
   if (has_Q) {
     const arma::mat Q_view(const_cast<double*>(cf.q_ptr), m, cf.r_q, false, true);
-    op.M = -(Q_view * Q_view.t());
+    op.M.set_size(m, m);
+    blas_syrk_upper('N', m, cf.r_q, -1.0, cf.q_ptr, m, 0.0, op.M.memptr(), m);
     op.M.diag() += 1.0;
+    mirror_upper_to_lower_inplace(op.M);
     if (need_H) {
       if (cf.VH_Q.n_rows == m && cf.VH_Q.n_cols == cf.r_q) {
         op.H = -(Q_view * cf.VH_Q.t());
@@ -1572,6 +1811,8 @@ struct DensePairScratch {
   arma::mat tmp_diag;
   arma::mat tmp_adj;
   arma::mat tmp_hi;
+  arma::mat A_strip;
+  arma::mat B_strip;
 };
 
 // Evaluates C_j = U_A diag(f_j) U_B^T (and optionally Col 0 and C_1..C_L_max diag/adj for symmetric M_A, M_B)
@@ -1817,13 +2058,13 @@ inline void eval_weighted_block_l1(
 }
 
 // Evaluates the (L_max - 1) x L_max high-lag stationary block for all unique (ia, ib) pairs in a tile
-// using strip-batched BLAS dgemm. Automatically switches between a single full tile dgemm (dense tiles)
-// and per-active-pair contractions (sparse/diagonal tiles) while building A_strip/B_strip once per stratum.
+// using L2-sized strip-batched BLAS dgemm with persistent scratch buffers (zero per-tile heap allocations).
 inline std::vector<arma::mat> eval_mlag_hi_tile_batched(
     const RunPairDesignCtx& ctx,
     const std::vector<const arma::mat*>& MA_list,
     const std::vector<const arma::mat*>& MB_list,
-    const std::vector<std::pair<arma::uword, arma::uword>>& tile_pairs
+    const std::vector<std::pair<arma::uword, arma::uword>>& tile_pairs,
+    DensePairScratch& dws
 ) {
   const arma::uword n_A = static_cast<arma::uword>(MA_list.size());
   const arma::uword n_B = static_cast<arma::uword>(MB_list.size());
@@ -1834,8 +2075,87 @@ inline std::vector<arma::mat> eval_mlag_hi_tile_batched(
   if (n_A == 0 || n_B == 0 || n_pairs == 0 || n_hi == 0) return out;
 
   const arma::uword m = ctx.m;
-  const arma::uword JBLK = 64;
-  const bool use_full_dgemm = (n_pairs * 2 >= n_A * n_B);
+  const bool use_full_dgemm = (n_pairs * 2 >= n_A * n_B) && (n_pairs > 1);
+
+  // Fast L2-resident single-pair / diagonal-only path when each stratum appears in at most one pair
+  bool no_stratum_reuse = !use_full_dgemm && (n_pairs <= n_A) && (n_pairs <= n_B);
+  if (no_stratum_reuse && n_pairs > 1) {
+    std::vector<arma::uword> cnt_a(n_A, 0), cnt_b(n_B, 0);
+    for (arma::uword p = 0; p < n_pairs; ++p) {
+      if (++cnt_a[tile_pairs[p].first] > 1 || ++cnt_b[tile_pairs[p].second] > 1) {
+        no_stratum_reuse = false;
+        break;
+      }
+    }
+  }
+  if (no_stratum_reuse) {
+    const arma::uword jb_one = std::min<arma::uword>(16, std::max<arma::uword>(1, m));
+    const std::size_t need_a = static_cast<std::size_t>(m) * jb_one * n_hi;
+    const std::size_t need_b = static_cast<std::size_t>(m) * jb_one * L_max;
+    if (dws.A_strip.n_elem < need_a) dws.A_strip.set_size(m * jb_one, n_hi);
+    if (dws.B_strip.n_elem < need_b) dws.B_strip.set_size(m * jb_one, L_max);
+
+    for (arma::uword p = 0; p < n_pairs; ++p) {
+      out[p].zeros(n_hi, L_max);
+      const arma::mat& MA = *MA_list[tile_pairs[p].first];
+      const arma::mat& MB = *MB_list[tile_pairs[p].second];
+      for (arma::uword j0 = 0; j0 < m; j0 += jb_one) {
+        const arma::uword jb = std::min(jb_one, m - j0);
+        const arma::uword j1 = j0 + jb;
+        const arma::uword nrows = m * jb;
+
+        arma::mat A_view(dws.A_strip.memptr(), nrows, n_hi, false, true);
+        A_view.zeros();
+        for (arma::uword dp = 2; dp <= L_max; ++dp) {
+          const double wt = ctx.wt_hi[dp - 2];
+          const std::vector<LagSpan>& sp = ctx.spans_obs[dp - 1];
+          double* col_base = A_view.colptr(dp - 2);
+          for (std::size_t s = 0; s < sp.size(); ++s) {
+            const arma::uword dst_lo = std::max(sp[s].s1, j0);
+            const arma::uword dst_hi = std::min(sp[s].s1 + sp[s].len, j1);
+            if (dst_lo >= dst_hi) continue;
+            const arma::uword k_start = dst_lo - sp[s].s1;
+            const arma::uword k_cnt = dst_hi - dst_lo;
+            for (arma::uword kk = 0; kk < k_cnt; ++kk) {
+              const double* __restrict__ src = MA.colptr(sp[s].s0 + k_start + kk);
+              double* __restrict__ dst = col_base + (dst_lo - j0 + kk) * m;
+              for (arma::uword r = 0; r < m; ++r) dst[r] += wt * src[r];
+            }
+          }
+        }
+
+        arma::mat B_view(dws.B_strip.memptr(), nrows, L_max, false, true);
+        B_view.zeros();
+        for (arma::uword d = 1; d <= L_max; ++d) {
+          const std::vector<LagSpan>& sp_d = ctx.pd_has_diag[d - 1]
+            ? ctx.spans_nodiag[d - 1]
+            : ctx.spans_obs[d - 1];
+          double* col_base = B_view.colptr(d - 1);
+          for (arma::uword k = 0; k < jb; ++k) {
+            const double* __restrict__ src = MB.colptr(j0 + k);
+            double* __restrict__ dst = col_base + k * m;
+            for (std::size_t s = 0; s < sp_d.size(); ++s) {
+              const double* __restrict__ s_src = src + sp_d[s].s1;
+              double* __restrict__ s_dst = dst + sp_d[s].s0;
+              const arma::uword len = sp_d[s].len;
+              for (arma::uword u = 0; u < len; ++u) s_dst[u] += s_src[u];
+            }
+          }
+        }
+
+        out[p] += A_view.t() * B_view;
+      }
+    }
+    return out;
+  }
+
+  // Adaptive strip width keeping (A_view + B_view) inside ~6 MB L2/SLC cache
+  const std::size_t tot_cols = static_cast<std::size_t>(n_A) * n_hi + static_cast<std::size_t>(n_B) * L_max;
+  const std::size_t bytes_per_j = std::max<std::size_t>(1, static_cast<std::size_t>(m) * tot_cols * sizeof(double));
+  const std::size_t target_cache_bytes = 6ULL * 1024ULL * 1024ULL;
+  const arma::uword JBLK = static_cast<arma::uword>(
+    std::min<std::size_t>(64, std::max<std::size_t>(8, target_cache_bytes / bytes_per_j))
+  );
 
   arma::mat hi_all;
   if (use_full_dgemm) {
@@ -1844,15 +2164,17 @@ inline std::vector<arma::mat> eval_mlag_hi_tile_batched(
     for (arma::uword p = 0; p < n_pairs; ++p) out[p].zeros(n_hi, L_max);
   }
 
-  arma::mat A_strip(m * JBLK, n_A * n_hi);
-  arma::mat B_strip(m * JBLK, n_B * L_max);
+  const std::size_t need_a_tot = static_cast<std::size_t>(m) * JBLK * n_A * n_hi;
+  const std::size_t need_b_tot = static_cast<std::size_t>(m) * JBLK * n_B * L_max;
+  if (dws.A_strip.n_elem < need_a_tot) dws.A_strip.set_size(m * JBLK, n_A * n_hi);
+  if (dws.B_strip.n_elem < need_b_tot) dws.B_strip.set_size(m * JBLK, n_B * L_max);
 
   for (arma::uword j0 = 0; j0 < m; j0 += JBLK) {
     const arma::uword jb = std::min(JBLK, m - j0);
     const arma::uword j1 = j0 + jb;
     const arma::uword nrows = m * jb;
 
-    arma::mat A_view(A_strip.memptr(), nrows, n_A * n_hi, false, true);
+    arma::mat A_view(dws.A_strip.memptr(), nrows, n_A * n_hi, false, true);
     A_view.zeros();
     for (arma::uword ia = 0; ia < n_A; ++ia) {
       const arma::mat& MA = *MA_list[ia];
@@ -1875,7 +2197,7 @@ inline std::vector<arma::mat> eval_mlag_hi_tile_batched(
       }
     }
 
-    arma::mat B_view(B_strip.memptr(), nrows, n_B * L_max, false, true);
+    arma::mat B_view(dws.B_strip.memptr(), nrows, n_B * L_max, false, true);
     B_view.zeros();
     for (arma::uword ib = 0; ib < n_B; ++ib) {
       const arma::mat& MB = *MB_list[ib];
@@ -2033,16 +2355,52 @@ inline void run_dense_pair_tiles(
   const bool need_H = !ctx.act_j_obs.empty();
   const arma::uword n_hi = (ctx.L_max >= 2) ? (ctx.L_max - 1) : 0;
 
+  bool any_wb = false;
+  for (std::size_t s = 0; s < cf_vec.size(); ++s) {
+    if (cf_vec[s].has_woodbury && cf_vec[s].k_w > 0) {
+      any_wb = true;
+      break;
+    }
+  }
+  const std::size_t n_mats = 1 + (need_H ? 1 : 0) + ((any_wb && need_G) ? 1 : 0);
+  const std::size_t bytes_per_stratum = std::max<std::size_t>(
+    1, n_mats * static_cast<std::size_t>(ctx.m) * static_cast<std::size_t>(ctx.m) * sizeof(double)
+  );
+  const std::size_t budget_bytes = 384ULL * 1024ULL * 1024ULL;
+  const std::size_t max_cached_strata = std::min<std::size_t>(
+    48, std::max<std::size_t>(2 * tile_sz, budget_bytes / bytes_per_stratum)
+  );
+
+  // Snake (boustrophedon) tb ordering across ta bands maximizes cross-band B-cache hits
   std::vector<arma::uword> p_ord(n_up);
   for (arma::uword p = 0; p < n_up; ++p) p_ord[p] = p;
   std::sort(p_ord.begin(), p_ord.end(), [&](arma::uword i, arma::uword j) {
     const arma::uword ta_i = uniq_sa[i] / tile_sz, ta_j = uniq_sa[j] / tile_sz;
     if (ta_i != ta_j) return ta_i < ta_j;
     const arma::uword tb_i = uniq_sb[i] / tile_sz, tb_j = uniq_sb[j] / tile_sz;
-    if (tb_i != tb_j) return tb_i < tb_j;
+    if (tb_i != tb_j) return (ta_i & 1U) ? (tb_i > tb_j) : (tb_i < tb_j);
     if (uniq_sa[i] != uniq_sa[j]) return uniq_sa[i] < uniq_sa[j];
     return uniq_sb[i] < uniq_sb[j];
   });
+
+  // Fixed-capacity pointer-stable LRU cache of B DenseStratumOps across ta bands within the 384 MB budget
+  std::vector<DenseStratumOps> b_pool(max_cached_strata);
+  std::vector<int> b_pool_id(max_cached_strata, -1);
+  std::vector<uint64_t> b_pool_stamp(max_cached_strata, 0);
+  std::vector<int> b_pool_for_s(S_cnt, -1);
+  std::size_t b_pool_live = 0;
+  uint64_t lru_clock = 0;
+
+  auto evict_b_slot = [&](std::size_t sl) {
+    const int old_id = b_pool_id[sl];
+    if (old_id >= 0) {
+      b_pool_for_s[static_cast<std::size_t>(old_id)] = -1;
+      b_pool_id[sl] = -1;
+      b_pool_stamp[sl] = 0;
+      b_pool[sl] = DenseStratumOps();
+      if (b_pool_live > 0) --b_pool_live;
+    }
+  };
 
   std::vector<int> a_slot(S_cnt, -1), b_slot(S_cnt, -1);
   arma::mat X_buf;
@@ -2053,8 +2411,9 @@ inline void run_dense_pair_tiles(
     const arma::uword ta = uniq_sa[p_ord[band_start]] / tile_sz;
     arma::uword band_end = band_start + 1;
     while (band_end < n_up && (uniq_sa[p_ord[band_end]] / tile_sz) == ta) ++band_end;
+    const arma::uword next_min_s = (band_end < n_up) ? uniq_sa[p_ord[band_end]] : S_cnt;
 
-    // Build DenseStratumOps once for all unique A strata in this ta band
+    // Collect unique A strata in this ta band and trim b_pool if needed to stay within max_cached_strata
     std::vector<arma::uword> band_a_ids;
     for (arma::uword u = band_start; u < band_end; ++u) {
       const arma::uword a_id = uniq_sa[p_ord[u]];
@@ -2063,9 +2422,20 @@ inline void run_dense_pair_tiles(
         band_a_ids.push_back(a_id);
       }
     }
+    const std::size_t b_cap_band = (max_cached_strata > band_a_ids.size())
+      ? std::max<std::size_t>(tile_sz, max_cached_strata - band_a_ids.size())
+      : tile_sz;
+
     std::vector<DenseStratumOps> band_a_ops(band_a_ids.size());
     for (std::size_t i = 0; i < band_a_ids.size(); ++i) {
-      band_a_ops[i] = build_dense_stratum_ops(cf_vec[band_a_ids[i]], need_G, need_H);
+      const arma::uword a_id = band_a_ids[i];
+      if (b_pool_for_s[a_id] >= 0) {
+        const std::size_t sl = static_cast<std::size_t>(b_pool_for_s[a_id]);
+        band_a_ops[i] = std::move(b_pool[sl]);
+        evict_b_slot(sl);
+      } else {
+        band_a_ops[i] = build_dense_stratum_ops(cf_vec[a_id], need_G, need_H);
+      }
     }
 
     arma::uword t_start = band_start;
@@ -2074,9 +2444,8 @@ inline void run_dense_pair_tiles(
       arma::uword t_end = t_start + 1;
       while (t_end < band_end && (uniq_sb[p_ord[t_end]] / tile_sz) == tb) ++t_end;
 
-      // Build DenseStratumOps for unique B strata in this (ta, tb) tile not already in band_a_ops
+      // Resolve B strata from band_a_ops or persistent cross-band b_pool
       std::vector<arma::uword> tile_b_ids;
-      std::vector<DenseStratumOps> tile_b_ops;
       std::vector<const DenseStratumOps*> b_ptr_for_id;
       for (arma::uword u = t_start; u < t_end; ++u) {
         const arma::uword b_id = uniq_sb[p_ord[u]];
@@ -2085,15 +2454,52 @@ inline void run_dense_pair_tiles(
           tile_b_ids.push_back(b_id);
         }
       }
-      tile_b_ops.reserve(tile_b_ids.size());
       b_ptr_for_id.resize(tile_b_ids.size(), nullptr);
       for (std::size_t j = 0; j < tile_b_ids.size(); ++j) {
         const arma::uword b_id = tile_b_ids[j];
         if (a_slot[b_id] >= 0) {
           b_ptr_for_id[j] = &band_a_ops[static_cast<std::size_t>(a_slot[b_id])];
+        } else if (b_pool_for_s[b_id] >= 0) {
+          const std::size_t sl = static_cast<std::size_t>(b_pool_for_s[b_id]);
+          b_pool_stamp[sl] = ++lru_clock;
+          b_ptr_for_id[j] = &b_pool[sl];
         } else {
-          tile_b_ops.push_back(build_dense_stratum_ops(cf_vec[b_id], need_G, need_H));
-          b_ptr_for_id[j] = &tile_b_ops.back();
+          // Find a free slot or evict (preferring b_id < next_min_s and never evicting another b_id in this tile!)
+          std::size_t use_sl = max_cached_strata;
+          if (b_pool_live < b_cap_band) {
+            for (std::size_t sl = 0; sl < max_cached_strata; ++sl) {
+              if (b_pool_id[sl] < 0) { use_sl = sl; break; }
+            }
+          }
+          if (use_sl == max_cached_strata) {
+            bool best_dead = false;
+            uint64_t best_st = std::numeric_limits<uint64_t>::max();
+            for (std::size_t sl = 0; sl < max_cached_strata; ++sl) {
+              const int cid = b_pool_id[sl];
+              if (cid < 0) continue;
+              if (b_slot[static_cast<std::size_t>(cid)] >= 0) continue; // pinned by current tile!
+              const bool is_dead = (static_cast<arma::uword>(cid) < next_min_s);
+              if (use_sl == max_cached_strata || (is_dead && !best_dead) ||
+                  (is_dead == best_dead && b_pool_stamp[sl] < best_st)) {
+                use_sl = sl;
+                best_dead = is_dead;
+                best_st = b_pool_stamp[sl];
+              }
+            }
+            if (use_sl < max_cached_strata) evict_b_slot(use_sl);
+          }
+          if (use_sl == max_cached_strata) {
+            // Fallback if b_cap_band was tight: use any empty slot
+            for (std::size_t sl = 0; sl < max_cached_strata; ++sl) {
+              if (b_pool_id[sl] < 0) { use_sl = sl; break; }
+            }
+          }
+          b_pool[use_sl] = build_dense_stratum_ops(cf_vec[b_id], need_G, need_H);
+          b_pool_id[use_sl] = static_cast<int>(b_id);
+          b_pool_stamp[use_sl] = ++lru_clock;
+          b_pool_for_s[b_id] = static_cast<int>(use_sl);
+          ++b_pool_live;
+          b_ptr_for_id[j] = &b_pool[use_sl];
         }
       }
 
@@ -2118,7 +2524,7 @@ inline void run_dense_pair_tiles(
         std::vector<const arma::mat*> MA_list(tile_a_ids.size()), MB_list(tile_b_ids.size());
         for (std::size_t i = 0; i < tile_a_ids.size(); ++i) MA_list[i] = &band_a_ops[tile_a_ids[i]].M;
         for (std::size_t j = 0; j < tile_b_ids.size(); ++j) MB_list[j] = &b_ptr_for_id[j]->M;
-        hi_blocks = eval_mlag_hi_tile_batched(ctx, MA_list, MB_list, tile_pairs);
+        hi_blocks = eval_mlag_hi_tile_batched(ctx, MA_list, MB_list, tile_pairs, dws);
       }
 
       for (arma::uword u = t_start; u < t_end; ++u) {
@@ -2136,7 +2542,23 @@ inline void run_dense_pair_tiles(
       t_start = t_end;
     }
 
-    for (std::size_t i = 0; i < band_a_ids.size(); ++i) a_slot[band_a_ids[i]] = -1;
+    // Donate any band_a_ops strata that may appear as B strata in future bands (a_id >= next_min_s)
+    for (std::size_t i = 0; i < band_a_ids.size(); ++i) {
+      const arma::uword a_id = band_a_ids[i];
+      a_slot[a_id] = -1;
+      if (a_id >= next_min_s && b_pool_for_s[a_id] < 0 && b_pool_live < max_cached_strata) {
+        for (std::size_t sl = 0; sl < max_cached_strata; ++sl) {
+          if (b_pool_id[sl] < 0) {
+            b_pool[sl] = std::move(band_a_ops[i]);
+            b_pool_id[sl] = static_cast<int>(a_id);
+            b_pool_stamp[sl] = ++lru_clock;
+            b_pool_for_s[a_id] = static_cast<int>(sl);
+            ++b_pool_live;
+            break;
+          }
+        }
+      }
+    }
     band_start = band_end;
   }
 }
@@ -2209,8 +2631,9 @@ Rcpp::List poet_build_pair_designs_batch_cpp(
   std::vector<bool> needed(S_cnt, false);
   std::vector<arma::uword> sa0_vec(n_req), sb0_vec(n_req);
   for (arma::uword k = 0; k < n_req; ++k) {
-    const arma::uword sa0 = std::min(S_cnt - 1, static_cast<arma::uword>(std::max(1, sa_idx1[k]) - 1));
-    const arma::uword sb0 = std::min(S_cnt - 1, static_cast<arma::uword>(std::max(1, sb_idx1[k]) - 1));
+    arma::uword sa0 = std::min(S_cnt - 1, static_cast<arma::uword>(std::max(1, sa_idx1[k]) - 1));
+    arma::uword sb0 = std::min(S_cnt - 1, static_cast<arma::uword>(std::max(1, sb_idx1[k]) - 1));
+    if (ctx.all_pd_sym && sa0 > sb0) std::swap(sa0, sb0);
     sa0_vec[k] = sa0;
     sb0_vec[k] = sb0;
     needed[sa0] = true;
@@ -2267,42 +2690,58 @@ Rcpp::List poet_build_pair_designs_batch_cpp(
     return out;
   }
 
-  // Hoisted factored fallback (for tiny rank r_q or very large m) with bounded B-factor cache
+  // Hoisted factored path with bounded-RAM RightStratumCache (reusing both StratumFactors and J_QB_obs)
   LeftStratumCache lc;
   PairDesignScratch ws;
-  std::vector<int> sf_slot(S_cnt, -1);
-  std::vector<StratumFactors> sf_cache;
-  std::vector<arma::uword> sf_ids;
-  const std::size_t max_sf_cache = 32;
-  StratumFactors sf_b_tmp;
+  arma::uword sum_rk = 0, cnt_rk = 0;
+  for (arma::uword s = 0; s < S_cnt; ++s) {
+    if (needed[s]) { sum_rk += std::max<arma::uword>(1, cf_vec[s].r_q + cf_vec[s].k_w); ++cnt_rk; }
+  }
+  const std::size_t avg_rk = cnt_rk ? static_cast<std::size_t>(sum_rk / cnt_rk) : 32;
+  const std::size_t bytes_per_rc = std::max<std::size_t>(
+    1, static_cast<std::size_t>(m) * avg_rk * (3 + ctx.L_max) * sizeof(double)
+  );
+  const std::size_t max_rc_cache = std::min<std::size_t>(
+    S_cnt, std::max<std::size_t>(32, (192ULL * 1024ULL * 1024ULL) / bytes_per_rc)
+  );
+  std::vector<int> rc_slot(S_cnt, -1);
+  std::vector<RightStratumCache> rc_cache;
+  rc_cache.reserve(max_rc_cache);
+  RightStratumCache rc_b_tmp;
   arma::mat X_buf;
 
   for (std::size_t pid = 0; pid < uniq_sa.size(); ++pid) {
     const arma::uword sa0 = uniq_sa[pid];
     const arma::uword sb0 = uniq_sb[pid];
     if (sa0 != lc.s_idx) {
-      if (sf_slot[sa0] >= 0) {
-        StratumFactors sf_copy = sf_cache[static_cast<std::size_t>(sf_slot[sa0])];
+      if (rc_slot[sa0] >= 0) {
+        StratumFactors sf_copy = rc_cache[static_cast<std::size_t>(rc_slot[sa0])].sf;
         populate_left_stratum_cache(lc, sa0, std::move(sf_copy), ctx);
       } else {
         populate_left_stratum_cache(lc, sa0, expand_stratum_factors(cf_vec[sa0]), ctx);
       }
     }
     const StratumFactors* b_ptr = nullptr;
+    RightStratumCache* rc_ptr = nullptr;
     if (sb0 == sa0) {
       b_ptr = &lc.sf;
-    } else if (sf_slot[sb0] >= 0) {
-      b_ptr = &sf_cache[static_cast<std::size_t>(sf_slot[sb0])];
-    } else if (sf_cache.size() < max_sf_cache) {
-      sf_slot[sb0] = static_cast<int>(sf_cache.size());
-      sf_ids.push_back(sb0);
-      sf_cache.push_back(expand_stratum_factors(cf_vec[sb0]));
-      b_ptr = &sf_cache.back();
+    } else if (rc_slot[sb0] >= 0) {
+      rc_ptr = &rc_cache[static_cast<std::size_t>(rc_slot[sb0])];
+      b_ptr = &rc_ptr->sf;
+    } else if (rc_cache.size() < max_rc_cache) {
+      rc_slot[sb0] = static_cast<int>(rc_cache.size());
+      RightStratumCache rc_new;
+      rc_new.sf = expand_stratum_factors(cf_vec[sb0]);
+      rc_cache.push_back(std::move(rc_new));
+      rc_ptr = &rc_cache.back();
+      b_ptr = &rc_ptr->sf;
     } else {
-      sf_b_tmp = expand_stratum_factors(cf_vec[sb0]);
-      b_ptr = &sf_b_tmp;
+      rc_b_tmp = RightStratumCache();
+      rc_b_tmp.sf = expand_stratum_factors(cf_vec[sb0]);
+      rc_ptr = &rc_b_tmp;
+      b_ptr = &rc_b_tmp.sf;
     }
-    fill_pair_X_from_ctx(ctx, lc, *b_ptr, X_buf, ws);
+    fill_pair_X_from_ctx(ctx, lc, *b_ptr, X_buf, ws, rc_ptr);
     Rcpp::NumericMatrix xm = Rcpp::no_init_matrix(
       static_cast<int>(ctx.n_obs), static_cast<int>(ctx.B_tot)
     );
@@ -2704,8 +3143,9 @@ Rcpp::List poet_fit_exact_nonhac_cpp(
     std::vector<bool> needed_r(S_cnt_r, false);
     std::vector<arma::uword> sa0_r(n_slots), sb0_r(n_slots);
     for (arma::uword s = 0; s < n_slots; ++s) {
-      const arma::uword sa0 = std::min(S_cnt_r - 1, static_cast<arma::uword>(std::max(1, slot_sa_runs(s, r)) - 1));
-      const arma::uword sb0 = std::min(S_cnt_r - 1, static_cast<arma::uword>(std::max(1, slot_sb_runs(s, r)) - 1));
+      arma::uword sa0 = std::min(S_cnt_r - 1, static_cast<arma::uword>(std::max(1, slot_sa_runs(s, r)) - 1));
+      arma::uword sb0 = std::min(S_cnt_r - 1, static_cast<arma::uword>(std::max(1, slot_sb_runs(s, r)) - 1));
+      if (ctx_r.all_pd_sym && sa0 > sb0) std::swap(sa0, sb0);
       sa0_r[s] = sa0;
       sb0_r[s] = sb0;
       needed_r[sa0] = true;
@@ -2774,37 +3214,55 @@ Rcpp::List poet_fit_exact_nonhac_cpp(
     } else {
       LeftStratumCache lc_r;
       PairDesignScratch ws_r;
-      std::vector<int> sf_slot(S_cnt_r, -1);
-      std::vector<StratumFactors> sf_cache;
-      const std::size_t max_sf_cache = 32;
-      StratumFactors sf_b_tmp;
+      arma::uword sum_rk = 0, cnt_rk = 0;
+      for (arma::uword s = 0; s < S_cnt_r; ++s) {
+        if (needed_r[s]) { sum_rk += std::max<arma::uword>(1, cf_vec[s].r_q + cf_vec[s].k_w); ++cnt_rk; }
+      }
+      const std::size_t avg_rk = cnt_rk ? static_cast<std::size_t>(sum_rk / cnt_rk) : 32;
+      const std::size_t bytes_per_rc = std::max<std::size_t>(
+        1, static_cast<std::size_t>(m) * avg_rk * (3 + ctx_r.L_max) * sizeof(double)
+      );
+      const std::size_t max_rc_cache = std::min<std::size_t>(
+        S_cnt_r, std::max<std::size_t>(32, (192ULL * 1024ULL * 1024ULL) / bytes_per_rc)
+      );
+      std::vector<int> rc_slot(S_cnt_r, -1);
+      std::vector<RightStratumCache> rc_cache;
+      rc_cache.reserve(max_rc_cache);
+      RightStratumCache rc_b_tmp;
       arma::mat X_r;
 
       for (std::size_t pid = 0; pid < uniq_sa.size(); ++pid) {
         const arma::uword sa0 = uniq_sa[pid];
         const arma::uword sb0 = uniq_sb[pid];
         if (sa0 != lc_r.s_idx) {
-          if (sf_slot[sa0] >= 0) {
-            StratumFactors sf_copy = sf_cache[static_cast<std::size_t>(sf_slot[sa0])];
+          if (rc_slot[sa0] >= 0) {
+            StratumFactors sf_copy = rc_cache[static_cast<std::size_t>(rc_slot[sa0])].sf;
             populate_left_stratum_cache(lc_r, sa0, std::move(sf_copy), ctx_r);
           } else {
             populate_left_stratum_cache(lc_r, sa0, expand_stratum_factors(cf_vec[sa0]), ctx_r);
           }
         }
         const StratumFactors* b_ptr = nullptr;
+        RightStratumCache* rc_ptr = nullptr;
         if (sb0 == sa0) {
           b_ptr = &lc_r.sf;
-        } else if (sf_slot[sb0] >= 0) {
-          b_ptr = &sf_cache[static_cast<std::size_t>(sf_slot[sb0])];
-        } else if (sf_cache.size() < max_sf_cache) {
-          sf_slot[sb0] = static_cast<int>(sf_cache.size());
-          sf_cache.push_back(expand_stratum_factors(cf_vec[sb0]));
-          b_ptr = &sf_cache.back();
+        } else if (rc_slot[sb0] >= 0) {
+          rc_ptr = &rc_cache[static_cast<std::size_t>(rc_slot[sb0])];
+          b_ptr = &rc_ptr->sf;
+        } else if (rc_cache.size() < max_rc_cache) {
+          rc_slot[sb0] = static_cast<int>(rc_cache.size());
+          RightStratumCache rc_new;
+          rc_new.sf = expand_stratum_factors(cf_vec[sb0]);
+          rc_cache.push_back(std::move(rc_new));
+          rc_ptr = &rc_cache.back();
+          b_ptr = &rc_ptr->sf;
         } else {
-          sf_b_tmp = expand_stratum_factors(cf_vec[sb0]);
-          b_ptr = &sf_b_tmp;
+          rc_b_tmp = RightStratumCache();
+          rc_b_tmp.sf = expand_stratum_factors(cf_vec[sb0]);
+          rc_ptr = &rc_b_tmp;
+          b_ptr = &rc_b_tmp.sf;
         }
-        fill_pair_X_from_ctx(ctx_r, lc_r, *b_ptr, X_r, ws_r);
+        fill_pair_X_from_ctx(ctx_r, lc_r, *b_ptr, X_r, ws_r, rc_ptr);
         accumulate_pair_X(static_cast<arma::uword>(pid), X_r);
       }
     }
@@ -2931,42 +3389,132 @@ arma::mat poet_build_trial_Ci_cpp(
 
   arma::uvec map_s0 = to_zero_based_uvec(map_s_idx1);
   const std::vector<arma::umat> lag_pairs0 = to_zero_based_lag_pairs(lag_pairs, L_max);
+  const std::vector<std::vector<LagSpan>> lag_spans = build_lag_spans(lag_pairs0, m);
 
-  auto add_tiled_term = [&](const arma::mat& M_coeff, const arma::mat& T_s) {
+  // mode == 0: T_s has valid upper triangle; mode == 1: symmetric sum T_s + T_s^T; mode == 2: full T_s
+  auto add_tiled_term_upper = [&](const arma::mat& M_coeff, const arma::mat& T_s, int mode) {
     for (arma::uword lb = 0; lb < n_lags; ++lb) {
       for (arma::uword ib = 0; ib < nC; ++ib) {
         const arma::uword col_ci = lb * nC + ib;
         const arma::uword col_ts = lb * n_sC + map_s0(ib);
         const double* mc_col = M_coeff.colptr(ib);
-        for (arma::uword la = 0; la < n_lags; ++la) {
+        for (arma::uword la = 0; la < lb; ++la) {
           double* ci_blk = Ci.colptr(col_ci) + la * nC;
           const double* ts_blk = T_s.colptr(col_ts) + la * n_sC;
-          for (arma::uword ia = 0; ia < nC; ++ia) {
-            ci_blk[ia] += mc_col[ia] * ts_blk[map_s0(ia)];
+          if (mode == 1) {
+            for (arma::uword ia = 0; ia < nC; ++ia) {
+              const arma::uword sa = map_s0(ia);
+              ci_blk[ia] += mc_col[ia] * (ts_blk[sa] + T_s(col_ts, la * n_sC + sa));
+            }
+          } else {
+            for (arma::uword ia = 0; ia < nC; ++ia) {
+              ci_blk[ia] += mc_col[ia] * ts_blk[map_s0(ia)];
+            }
+          }
+        }
+        {
+          double* ci_blk = Ci.colptr(col_ci) + lb * nC;
+          const arma::uword sb = map_s0(ib);
+          const arma::uword base_ts = lb * n_sC;
+          if (mode == 0) {
+            for (arma::uword ia = 0; ia <= ib; ++ia) {
+              const arma::uword sa = map_s0(ia);
+              const double tv = (sa <= sb) ? T_s(base_ts + sa, base_ts + sb) : T_s(base_ts + sb, base_ts + sa);
+              ci_blk[ia] += mc_col[ia] * tv;
+            }
+          } else if (mode == 1) {
+            for (arma::uword ia = 0; ia <= ib; ++ia) {
+              const arma::uword sa = map_s0(ia);
+              ci_blk[ia] += mc_col[ia] * (T_s(base_ts + sa, base_ts + sb) + T_s(base_ts + sb, base_ts + sa));
+            }
+          } else {
+            for (arma::uword ia = 0; ia <= ib; ++ia) {
+              ci_blk[ia] += mc_col[ia] * T_s(base_ts + map_s0(ia), base_ts + sb);
+            }
           }
         }
       }
     }
   };
 
-  arma::mat T_buf = U_ti.t() * U_ti;
+  arma::mat T_buf(q_sC, q_sC, arma::fill::zeros);
   if (G_stat_sub.size() >= 1) {
     Rcpp::NumericMatrix g0_nm = Rcpp::as<Rcpp::NumericMatrix>(G_stat_sub[0]);
     const arma::mat G0(g0_nm.begin(), nC, nC, false, true);
-    add_tiled_term(G0, T_buf);
+    blas_syrk_upper('T', q_sC, m, 1.0, U_ti.memptr(), m, 0.0, T_buf.memptr(), q_sC);
+    add_tiled_term_upper(G0, T_buf, 0);
   }
 
   for (arma::uword d = 1; d <= L_max; ++d) {
-    if (static_cast<R_xlen_t>(d) >= G_stat_sub.size()) break;
+    if (static_cast<R_xlen_t>(d) >= G_stat_sub.size() || (d - 1) >= lag_spans.size()) break;
     Rcpp::NumericMatrix gd_nm = Rcpp::as<Rcpp::NumericMatrix>(G_stat_sub[d]);
     const arma::mat Gd(gd_nm.begin(), nC, nC, false, true);
     if (!arma::any(arma::abs(arma::vectorise(Gd)) > 1e-14)) continue;
-    const arma::umat& pd = lag_pairs0[d - 1];
-    if (pd.n_rows > 0) {
-      T_buf = U_ti.rows(pd.col(0)).t() * U_ti.rows(pd.col(1));
-      add_tiled_term(Gd, T_buf);
+    const std::vector<LagSpan>& sp_all = lag_spans[d - 1];
+    if (sp_all.empty()) continue;
+
+    bool all_paired = (sp_all.size() <= 16);
+    std::vector<LagSpan> h_sp;
+    if (all_paired) {
+      for (std::size_t s = 0; s < sp_all.size(); ++s) {
+        const LagSpan& a = sp_all[s];
+        if (a.s0 == a.s1) { all_paired = false; break; }
+        bool found_rev = false;
+        for (std::size_t t = 0; t < sp_all.size(); ++t) {
+          if (sp_all[t].s0 == a.s1 && sp_all[t].s1 == a.s0 && sp_all[t].len == a.len) { found_rev = true; break; }
+        }
+        if (!found_rev) { all_paired = false; break; }
+        if (a.s0 < a.s1) h_sp.push_back(a);
+      }
+    }
+    if (all_paired && !h_sp.empty()) {
+      for (std::size_t s = 0; s < h_sp.size(); ++s) {
+        const LagSpan& sp = h_sp[s];
+        if (s == 0) T_buf = U_ti.rows(sp.s0, sp.s0 + sp.len - 1).t() * U_ti.rows(sp.s1, sp.s1 + sp.len - 1);
+        else T_buf += U_ti.rows(sp.s0, sp.s0 + sp.len - 1).t() * U_ti.rows(sp.s1, sp.s1 + sp.len - 1);
+      }
+      add_tiled_term_upper(Gd, T_buf, 1);
+    } else {
+      const arma::umat& pd = lag_pairs0[d - 1];
+      if (pd.n_rows > 0) {
+        T_buf = U_ti.rows(pd.col(0)).t() * U_ti.rows(pd.col(1));
+        add_tiled_term_upper(Gd, T_buf, 2);
+      }
     }
   }
+
+  arma::mat W_sc(m, q_sC);
+  auto accum_dyn_syrk = [&](const arma::mat& X_in, const arma::vec& fj, double wt, double beta_in) -> double {
+    double cur_beta = beta_in;
+    if (wt == 0.0 || X_in.n_cols != q_sC) return cur_beta;
+    std::vector<arma::uword> pi, ni;
+    std::vector<double> ps, ns;
+    for (arma::uword r = 0; r < m; ++r) {
+      if (fj(r) > 0.0) { pi.push_back(r); ps.push_back(std::sqrt(fj(r))); }
+      else if (fj(r) < 0.0) { ni.push_back(r); ns.push_back(std::sqrt(-fj(r))); }
+    }
+    if (!pi.empty()) {
+      const arma::uword kp = static_cast<arma::uword>(pi.size());
+      for (arma::uword c = 0; c < q_sC; ++c) {
+        const double* xp = X_in.colptr(c);
+        double* wp = W_sc.colptr(c);
+        for (arma::uword r = 0; r < kp; ++r) wp[r] = xp[pi[r]] * ps[r];
+      }
+      blas_syrk_upper('T', q_sC, kp, wt, W_sc.memptr(), m, cur_beta, T_buf.memptr(), q_sC);
+      cur_beta = 1.0;
+    }
+    if (!ni.empty()) {
+      const arma::uword kn = static_cast<arma::uword>(ni.size());
+      for (arma::uword c = 0; c < q_sC; ++c) {
+        const double* xp = X_in.colptr(c);
+        double* wp = W_sc.colptr(c);
+        for (arma::uword r = 0; r < kn; ++r) wp[r] = xp[ni[r]] * ns[r];
+      }
+      blas_syrk_upper('T', q_sC, kn, -wt, W_sc.memptr(), m, cur_beta, T_buf.memptr(), q_sC);
+      cur_beta = 1.0;
+    }
+    return cur_beta;
+  };
 
   const arma::uword M_dyn = static_cast<arma::uword>(B_dyn_sub.size());
   for (arma::uword j = 0; j < M_dyn; ++j) {
@@ -2977,18 +3525,10 @@ arma::mat poet_build_trial_Ci_cpp(
 
     const arma::vec fj = f_dyn_r.col(j);
     const double gm_j = gm_vec(j);
-    T_buf.zeros(q_sC, q_sC);
-    if (gm_j < 1.0) {
-      arma::mat U_sc = U_ti;
-      U_sc.each_col() %= fj;
-      T_buf += (1.0 - gm_j) * (U_ti.t() * U_sc);
-    }
-    if (gm_j > 0.0) {
-      arma::mat V_sc = V_ti;
-      V_sc.each_col() %= fj;
-      T_buf += gm_j * (V_ti.t() * V_sc);
-    }
-    add_tiled_term(Bj, T_buf);
+    double tb_beta = 0.0;
+    if (gm_j < 1.0) tb_beta = accum_dyn_syrk(U_ti, fj, 1.0 - gm_j, tb_beta);
+    if (gm_j > 0.0) tb_beta = accum_dyn_syrk(V_ti, fj, gm_j, tb_beta);
+    if (tb_beta > 0.0) add_tiled_term_upper(Bj, T_buf, 0);
   }
 
   if (run_scale_Cu.n_elem == nC) {
@@ -2996,12 +3536,12 @@ arma::mat poet_build_trial_Ci_cpp(
       for (arma::uword ib = 0; ib < nC; ++ib) {
         const double sc_b = run_scale_Cu(ib);
         double* ci_col = Ci.colptr(lb * nC + ib);
-        for (arma::uword la = 0; la < n_lags; ++la) {
+        for (arma::uword la = 0; la < lb; ++la) {
           double* ci_blk = ci_col + la * nC;
-          for (arma::uword ia = 0; ia < nC; ++ia) {
-            ci_blk[ia] *= run_scale_Cu(ia) * sc_b;
-          }
+          for (arma::uword ia = 0; ia < nC; ++ia) ci_blk[ia] *= run_scale_Cu(ia) * sc_b;
         }
+        double* ci_diag_blk = ci_col + lb * nC;
+        for (arma::uword ia = 0; ia <= ib; ++ia) ci_diag_blk[ia] *= run_scale_Cu(ia) * sc_b;
       }
     }
   }
@@ -3014,6 +3554,7 @@ arma::mat poet_build_trial_Ci_cpp(
       }
     }
   }
+  mirror_upper_to_lower_inplace(Ci);
 
   return Ci;
 }
@@ -3112,12 +3653,15 @@ inline arma::mat extract_psd_factors_inplace(
   }
   arma::mat& R_work = use_c_inplace ? C_work : R_sub;
 
+  const bool has_parcel_lag_blocks = (nC >= 2 && n_lags >= 2 && q == nC * n_lags);
   for (arma::uword j = 0; j < np; ++j) {
     double* cj = R_work.colptr(j);
     cj[j] = 1.0;
     const double sj = sd_c(j);
+    const arma::uword uj = has_parcel_lag_blocks ? (pos_c(j) % nC) : 0;
     for (arma::uword i = j + 1; i < np; ++i) {
-      const double rv = std::min(0.98, std::max(-0.98, cj[i] / (sd_c(i) * sj)));
+      const double cap = (has_parcel_lag_blocks && (pos_c(i) % nC) == uj) ? 0.9998 : 0.98;
+      const double rv = std::min(cap, std::max(-cap, cj[i] / (sd_c(i) * sj)));
       cj[i] = rv;
       R_work(j, i) = rv;
     }
@@ -3160,45 +3704,6 @@ inline arma::mat extract_psd_factors_inplace(
     return F_out;
   }
 
-  if (counts) {
-    ++(*counts)[0];
-    if (np > 512) ++(*counts)[2];
-  }
-  arma::mat R_inv = R_work;
-  R_inv.diag() += 1e-3;
-  if (!arma::inv_sympd(R_inv, R_inv)) {
-    if (counts) {
-      ++(*counts)[1];
-      if (np > 512) ++(*counts)[3];
-    }
-    arma::vec eg_val;
-    arma::mat eg_vec;
-    poet_safe_eig_sym(eg_val, eg_vec, R_work);
-    arma::vec ev_cl = arma::clamp(eg_val, 1e-4, arma::datum::inf);
-    arma::mat V_sc = eg_vec;
-    V_sc.each_row() %= ev_cl.t();
-    R_work = V_sc * eg_vec.t();
-    arma::vec dr_p = arma::sqrt(arma::clamp(R_work.diag(), eps, arma::datum::inf));
-    for (arma::uword j = 0; j < np; ++j) {
-      double* cj = R_work.colptr(j);
-      cj[j] = 1.0;
-      for (arma::uword i = j + 1; i < np; ++i) {
-        const double rv = std::min(0.98, std::max(-0.98, cj[i] / (dr_p(i) * dr_p(j))));
-        cj[i] = rv;
-        R_work(j, i) = rv;
-      }
-    }
-    arma::mat R_try = R_work;
-    R_try.diag() += 1e-4;
-    if (!arma::inv_sympd(R_inv, R_try)) {
-      poet_safe_eig_sym(eg_val, eg_vec, R_work);
-      arma::vec inv_ev = 1.0 / arma::clamp(eg_val, 1e-4, arma::datum::inf);
-      V_sc = eg_vec;
-      V_sc.each_row() %= inv_ev.t();
-      R_inv = V_sc * eg_vec.t();
-    }
-  }
-
   std::vector<arma::uvec> u_blocks;
   if (nC >= 2 && q == nC * n_lags) {
     std::vector<std::vector<arma::uword>> buckets(nC);
@@ -3215,6 +3720,311 @@ inline arma::mat extract_psd_factors_inplace(
     u_blocks.resize(np);
     for (arma::uword r = 0; r < np; ++r) {
       u_blocks[r] = arma::uvec({r});
+    }
+  }
+
+  // Elementwise 0.98 correlation clipping can turn smooth 1-TR within-parcel lag blocks
+  // (where r_{l,l+1} > 0.98 while r_{l,l+2} <= 0.98) slightly indefinite (~ -0.007).
+  // Projecting only affected n_lags x n_lags parcel diagonal blocks back to PSD (>= 2e-4)
+  // takes < 0.5 ms and leaves valid blocks untouched.
+  auto repair_parcel_lag_blocks = [&](arma::mat& M_cor) {
+    if (!(np > 512 && nC >= 2 && n_lags >= 2 && q == nC * n_lags)) return;
+    arma::vec ev_b;
+    arma::mat vc_b;
+    arma::mat L_chk_b;
+    for (std::size_t b = 0; b < u_blocks.size(); ++b) {
+      const arma::uvec& idx_b = u_blocks[b];
+      if (idx_b.n_elem < 2) continue;
+      arma::mat Rb = M_cor.submat(idx_b, idx_b);
+      arma::mat Rb_chk = Rb;
+      Rb_chk.diag() -= 2e-4;
+      if (arma::chol(L_chk_b, Rb_chk, "upper")) continue;
+      if (poet_safe_eig_sym(ev_b, vc_b, Rb) && ev_b.n_elem == idx_b.n_elem) {
+        arma::vec ev_c = arma::clamp(ev_b, 2e-4, arma::datum::inf);
+        arma::mat V_s = vc_b;
+        V_s.each_row() %= ev_c.t();
+        Rb = V_s * vc_b.t();
+        arma::vec d_b = arma::sqrt(arma::clamp(Rb.diag(), eps, arma::datum::inf));
+        for (arma::uword j = 0; j < idx_b.n_elem; ++j) {
+          Rb(j, j) = 1.0;
+          for (arma::uword i = j + 1; i < idx_b.n_elem; ++i) {
+            const double v = std::min(0.9998, std::max(-0.9998, Rb(i, j) / (d_b(i) * d_b(j))));
+            Rb(i, j) = v;
+            Rb(j, i) = v;
+          }
+        }
+        M_cor.submat(idx_b, idx_b) = Rb;
+      }
+    }
+  };
+
+  repair_parcel_lag_blocks(R_work);
+
+  if (counts) {
+    ++(*counts)[0];
+    if (np > 512) ++(*counts)[2];
+  }
+  arma::mat R_inv = R_work;
+  R_inv.diag() += 1e-3;
+  if (!arma::inv_sympd(R_inv, R_inv)) {
+    if (counts) {
+      ++(*counts)[1];
+      if (np > 512) ++(*counts)[3];
+    }
+    auto rescale_cor_capped = [&](arma::mat& M_cor) {
+      arma::vec dr_p = arma::sqrt(arma::clamp(M_cor.diag(), eps, arma::datum::inf));
+      for (arma::uword j = 0; j < np; ++j) {
+        double* cj = M_cor.colptr(j);
+        cj[j] = 1.0;
+        const arma::uword uj = has_parcel_lag_blocks ? (pos_c(j) % nC) : 0;
+        for (arma::uword i = j + 1; i < np; ++i) {
+          const double cap = (has_parcel_lag_blocks && (pos_c(i) % nC) == uj) ? 0.9998 : 0.98;
+          const double rv = std::min(cap, std::max(-cap, cj[i] / (dr_p(i) * dr_p(j))));
+          cj[i] = rv;
+          M_cor(j, i) = rv;
+        }
+      }
+      repair_parcel_lag_blocks(M_cor);
+    };
+
+    bool repaired_ok = false;
+    if (np > 512 && R_work.is_finite()) {
+      // Tier 1: Spike-deflated Block-Krylov negative-tail repair, certified by Rayleigh-Ritz
+      // spike orthogonality, Ky Fan trace bound, and exact Cholesky positive-definiteness.
+      auto krylov_repair_sym = [&](const arma::mat& M_sym, arma::mat& M_out, double chol_shift) -> bool {
+        const arma::uword r_pos = std::min<arma::uword>(
+          np / 5, std::max<arma::uword>(64, k_rank * 4)
+        );
+        const arma::uword b_sz = 24;
+        const arma::uword max_k = std::min<arma::uword>(np, r_pos + 576);
+        arma::mat Q_bas(np, max_k);
+        arma::mat AQ_bas(np, max_k);
+        arma::uword k_cur = 0;
+
+        // 1. Seed Q_bas with top r_pos positive factor spikes via 2 subspace-iteration steps
+        //    so all dominant positive modes lie in Q_bas and negative Ritz vectors are orthogonal to them.
+        if (r_pos > 0 && r_pos + b_sz <= max_k) {
+          arma::mat Om_pos(np, r_pos);
+          arma::uword c_copied = 0;
+          if (probe_ptr != nullptr && probe_ptr->n_rows >= np && probe_ptr->n_cols > 0) {
+            c_copied = std::min<arma::uword>(r_pos, probe_ptr->n_cols);
+            Om_pos.cols(0, c_copied - 1) = probe_ptr->submat(0, 0, np - 1, c_copied - 1);
+          }
+          for (arma::uword j = c_copied; j < r_pos; ++j) {
+            const double jd = static_cast<double>(j + 1);
+            double* col_o = Om_pos.colptr(j);
+            for (arma::uword r = 0; r < np; ++r) {
+              col_o[r] = std::sin((static_cast<double>(r + 1) * 1.6180339887 + jd) * (jd + 0.5));
+            }
+          }
+          arma::mat Q_p, R_p;
+          arma::mat Y_p = M_sym * Om_pos + Om_pos;
+          if (arma::qr_econ(Q_p, R_p, Y_p) && Q_p.n_cols > 0) {
+            Y_p = M_sym * Q_p + Q_p;
+            if (arma::qr_econ(Q_p, R_p, Y_p) && Q_p.n_cols > 0) {
+              const arma::uword kp = std::min<arma::uword>(Q_p.n_cols, max_k);
+              Q_bas.cols(0, kp - 1) = Q_p.cols(0, kp - 1);
+              AQ_bas.cols(0, kp - 1) = M_sym * Q_p.cols(0, kp - 1);
+              k_cur = kp;
+            }
+          }
+        }
+
+        // 2. Build initial negative-tail probe block orthogonalized against Q_bas
+        arma::mat V0(np, b_sz);
+        for (arma::uword r = 0; r < np; ++r) {
+          const double* col_r = M_sym.colptr(r);
+          double l1_off = -1.0;
+          for (arma::uword i = 0; i < np; ++i) l1_off += std::abs(col_r[i]);
+          const double sgn = (r & 1U) ? -1.0 : 1.0;
+          V0(r, 0) = sgn * std::max(0.0, l1_off) + 1e-3 * std::sin(static_cast<double>(r + 1) * 1.6180339887);
+        }
+        for (arma::uword j = 1; j < b_sz; ++j) {
+          const double jd = static_cast<double>(j + 101);
+          double* col_v = V0.colptr(j);
+          for (arma::uword r = 0; r < np; ++r) {
+            col_v[r] = std::sin((static_cast<double>(r + 1) * 1.6180339887 + jd) * jd);
+          }
+        }
+        if (k_cur > 0) {
+          const arma::subview<double> Q_init = Q_bas.cols(0, k_cur - 1);
+          V0 -= Q_init * (Q_init.t() * V0);
+          V0 -= Q_init * (Q_init.t() * V0);
+        }
+        arma::mat Q_blk, R_qr;
+        arma::qr_econ(Q_blk, R_qr, V0);
+
+        const arma::uword step_targets[3] = {6, 14, 24};
+        arma::uword step_done = 0;
+
+        for (int pass = 0; pass < 3; ++pass) {
+          const arma::uword target_s = step_targets[pass];
+          for (; step_done < target_s && Q_blk.n_cols > 0 && k_cur < max_k; ++step_done) {
+            const arma::uword add_c = std::min<arma::uword>(Q_blk.n_cols, max_k - k_cur);
+            if (add_c < Q_blk.n_cols) Q_blk = Q_blk.cols(0, add_c - 1);
+            arma::mat AQ_blk = M_sym * Q_blk;
+            Q_bas.cols(k_cur, k_cur + add_c - 1) = Q_blk;
+            AQ_bas.cols(k_cur, k_cur + add_c - 1) = AQ_blk;
+            k_cur += add_c;
+            if (step_done + 1 >= target_s || k_cur >= max_k) break;
+
+            const arma::subview<double> Q_all = Q_bas.cols(0, k_cur - 1);
+            arma::mat W_next = AQ_blk - Q_all * (Q_all.t() * AQ_blk);
+            W_next -= Q_all * (Q_all.t() * W_next);
+            arma::mat R_cand_qr;
+            if (!arma::qr_econ(Q_blk, R_cand_qr, W_next)) {
+              Q_blk.reset();
+              break;
+            }
+            std::vector<arma::uword> keep_c;
+            for (arma::uword c = 0; c < R_cand_qr.n_rows && c < R_cand_qr.n_cols; ++c) {
+              if (std::abs(R_cand_qr(c, c)) > 1e-11) keep_c.push_back(c);
+            }
+            if (keep_c.empty()) {
+              Q_blk.reset();
+              break;
+            }
+            if (keep_c.size() < Q_blk.n_cols) {
+              Q_blk = Q_blk.cols(arma::uvec(keep_c));
+            }
+          }
+
+          if (k_cur < 2) break;
+          const arma::subview<double> Q_sub = Q_bas.cols(0, k_cur - 1);
+          const arma::subview<double> AQ_sub = AQ_bas.cols(0, k_cur - 1);
+          arma::mat H_k = Q_sub.t() * AQ_sub;
+          symmetrize_inplace(H_k);
+          arma::vec ritz_val;
+          arma::mat ritz_vec;
+          if (!poet_safe_eig_sym(ritz_val, ritz_vec, H_k)) break;
+
+          arma::uword m_strict_neg = 0;
+          while (m_strict_neg < ritz_val.n_elem && ritz_val(m_strict_neg) < 0.0) ++m_strict_neg;
+          arma::uword m_lt_1e4 = m_strict_neg;
+          while (m_lt_1e4 < ritz_val.n_elem && ritz_val(m_lt_1e4) < 1e-4) ++m_lt_1e4;
+
+          const bool small_defect = (m_lt_1e4 > 0 && m_lt_1e4 <= 8 && m_lt_1e4 + 4 <= k_cur);
+          const arma::uword m_use = small_defect ? m_lt_1e4 : m_strict_neg;
+          if (m_use == 0 || (m_strict_neg + 4 > k_cur && Q_blk.n_cols > 0)) continue;
+
+          const arma::mat V_neg = ritz_vec.cols(0, m_use - 1);
+          arma::mat U_neg = Q_sub * V_neg;
+          if (small_defect) {
+            arma::mat Res_neg = AQ_sub * V_neg;
+            double max_res = 0.0;
+            for (arma::uword j = 0; j < m_use; ++j) {
+              const double th = ritz_val(j);
+              const double* up = U_neg.colptr(j);
+              const double* rp = Res_neg.colptr(j);
+              double r2 = 0.0;
+              for (arma::uword r = 0; r < np; ++r) {
+                const double d = rp[r] - th * up[r];
+                r2 += d * d;
+              }
+              max_res = std::max(max_res, std::sqrt(r2));
+            }
+            if (max_res > 5e-5 && Q_blk.n_cols > 0 && pass < 2) continue;
+          }
+
+          for (arma::uword j = 0; j < m_use; ++j) {
+            U_neg.col(j) *= std::sqrt(std::max(0.0, 1e-4 - ritz_val(j)));
+          }
+          M_out = M_sym;
+          blas_syrk_upper('N', np, m_use, 1.0, U_neg.memptr(), np, 1.0, M_out.memptr(), np);
+          mirror_upper_to_lower_inplace(M_out);
+
+          // Exact Cholesky certificate that lambda_min(M_out) > -chol_shift
+          arma::mat M_chk = M_out;
+          if (chol_shift > 0.0) M_chk.diag() += chol_shift;
+          arma::mat L_chk;
+          if (arma::chol(L_chk, M_chk, "upper")) return true;
+        }
+        return false;
+      };
+
+      auto invert_clamped_at_1e4 = [&](const arma::mat& M_sym, arma::mat& M_inv_out) -> bool {
+        arma::mat M_try = M_sym;
+        M_try.diag() += 1e-4;
+        if (arma::inv_sympd(M_inv_out, M_try)) return true;
+        // Fast Krylov negative-tail repair if 0.98 clipping nudged an eigenvalue slightly below -1e-4
+        if (krylov_repair_sym(M_sym, M_try, 8e-5)) {
+          if (!arma::inv_sympd(M_inv_out, M_try)) {
+            M_try.diag() += 1e-4;
+            if (arma::inv_sympd(M_inv_out, M_try)) return true;
+          } else {
+            return true;
+          }
+        }
+        // Strictly negative MRRR range (vl, -2e-5] avoids degenerate zero-eigenvalue clusters in dsyevr
+        const double n1 = arma::norm(M_sym, 1);
+        const double vl_m = -2.0 * std::max(1.0, n1) - 1.0;
+        arma::vec ev_n;
+        arma::mat vc_n;
+        if (lapack_syevr_impl(ev_n, vc_n, M_sym, true, vl_m, -2e-5)) {
+          M_try = M_sym;
+          if (ev_n.n_elem > 0) {
+            for (arma::uword j = 0; j < ev_n.n_elem; ++j) {
+              vc_n.col(j) *= std::sqrt(std::max(0.0, -ev_n(j)));
+            }
+            blas_syrk_upper('N', np, ev_n.n_elem, 1.0, vc_n.memptr(), np, 1.0, M_try.memptr(), np);
+            mirror_upper_to_lower_inplace(M_try);
+          }
+          M_try.diag() += 1e-4;
+          if (arma::inv_sympd(M_inv_out, M_try)) return true;
+        }
+        return false;
+      };
+
+      arma::mat R_cand;
+      if (krylov_repair_sym(R_work, R_cand, 3e-5)) {
+        rescale_cor_capped(R_cand);
+        if (invert_clamped_at_1e4(R_cand, R_inv)) {
+          R_work = std::move(R_cand);
+          repaired_ok = true;
+        }
+      }
+
+      // Tier 2: Strictly-negative LAPACK MRRR range eigensolver (dsyevr on (vl, -2e-5], skipping zero bulk)
+      if (!repaired_ok) {
+        const double norm1 = arma::norm(R_work, 1);
+        const double vl = -2.0 * std::max(1.0, norm1) - 1.0;
+        arma::vec eg_neg;
+        arma::mat vec_neg;
+        if (lapack_syevr_impl(eg_neg, vec_neg, R_work, true, vl, -2e-5)) {
+          if (eg_neg.n_elem > 0) {
+            for (arma::uword j = 0; j < eg_neg.n_elem; ++j) {
+              vec_neg.col(j) *= std::sqrt(std::max(0.0, 1e-4 - eg_neg(j)));
+            }
+            blas_syrk_upper('N', np, eg_neg.n_elem, 1.0, vec_neg.memptr(), np, 1.0, R_work.memptr(), np);
+            mirror_upper_to_lower_inplace(R_work);
+          }
+          rescale_cor_capped(R_work);
+          if (invert_clamped_at_1e4(R_work, R_inv)) {
+            repaired_ok = true;
+          }
+        }
+      }
+    }
+
+    // Tier 3: Unconditional full-spectrum fallback (used for np <= 512 or extreme clipping edge cases)
+    if (!repaired_ok) {
+      arma::vec eg_val;
+      arma::mat eg_vec;
+      poet_safe_eig_sym(eg_val, eg_vec, R_work);
+      arma::vec ev_cl = arma::clamp(eg_val, 1e-4, arma::datum::inf);
+      arma::mat V_sc = eg_vec;
+      V_sc.each_row() %= ev_cl.t();
+      R_work = V_sc * eg_vec.t();
+      rescale_cor_capped(R_work);
+      arma::mat R_try = R_work;
+      R_try.diag() += 1e-4;
+      if (!arma::inv_sympd(R_inv, R_try)) {
+        poet_safe_eig_sym(eg_val, eg_vec, R_work);
+        arma::vec inv_ev = 1.0 / arma::clamp(eg_val, 1e-4, arma::datum::inf);
+        V_sc = eg_vec;
+        V_sc.each_row() %= inv_ev.t();
+        R_inv = V_sc * eg_vec.t();
+      }
     }
   }
 
@@ -4068,26 +4878,112 @@ Rcpp::NumericVector poet_stage_e_component_svec_cpp(
     }
   }
 
+  // Pre-classify symmetric lag span pairs (so (s0,s1) + (s1,s0) needs only 1 dgemm instead of 2)
+  std::vector<std::vector<LagSpan>> half_spans(lag_spans.size());
+  std::vector<bool> lag_is_sym_half(lag_spans.size(), false);
+  arma::uword n_active_lags = 0;
+  for (arma::uword d = 1; d <= L_max && d < n_gstat; ++d) {
+    if (!G_active[d] || (d - 1) >= lag_spans.size()) continue;
+    ++n_active_lags;
+    const std::vector<LagSpan>& sp_all = lag_spans[d - 1];
+    if (sp_all.empty() || sp_all.size() > 16) continue;
+    bool all_paired = true;
+    std::vector<LagSpan> h_sp;
+    for (std::size_t s = 0; s < sp_all.size(); ++s) {
+      const LagSpan& a = sp_all[s];
+      if (a.s0 == a.s1) {
+        all_paired = false;
+        break;
+      }
+      bool found_rev = false;
+      for (std::size_t t = 0; t < sp_all.size(); ++t) {
+        if (sp_all[t].s0 == a.s1 && sp_all[t].s1 == a.s0 && sp_all[t].len == a.len) {
+          found_rev = true;
+          break;
+        }
+      }
+      if (!found_rev) {
+        all_paired = false;
+        break;
+      }
+      if (a.s0 < a.s1) h_sp.push_back(a);
+    }
+    if (all_paired && !h_sp.empty()) {
+      half_spans[d - 1] = std::move(h_sp);
+      lag_is_sym_half[d - 1] = true;
+    }
+  }
+
+  // Pre-split dynamic profiles into positive and negative square-root row weights (skipping zeros!)
+  std::vector<arma::uvec> dyn_pos_idx(M_dyn), dyn_neg_idx(M_dyn);
+  std::vector<arma::vec> dyn_pos_sqrt(M_dyn), dyn_neg_sqrt(M_dyn);
+  arma::uword n_active_u_dyn = 0, n_active_v_dyn = 0;
+  for (arma::uword j = 0; j < M_dyn; ++j) {
+    if (!B_active[j]) continue;
+    if (gm_vec(j) < 1.0) ++n_active_u_dyn;
+    if (gm_vec(j) > 0.0) ++n_active_v_dyn;
+    const double* fj = f_dyn_r.colptr(j);
+    std::vector<arma::uword> pi, ni;
+    std::vector<double> ps, ns;
+    for (arma::uword r = 0; r < m; ++r) {
+      if (fj[r] > 0.0) {
+        pi.push_back(r);
+        ps.push_back(std::sqrt(fj[r]));
+      } else if (fj[r] < 0.0) {
+        ni.push_back(r);
+        ns.push_back(std::sqrt(-fj[r]));
+      }
+    }
+    dyn_pos_idx[j] = arma::uvec(pi);
+    dyn_neg_idx[j] = arma::uvec(ni);
+    dyn_pos_sqrt[j] = arma::vec(ps);
+    dyn_neg_sqrt[j] = arma::vec(ns);
+  }
+
   // Single reusable trial buffers across all m_t trials (zero per-trial heap allocations!)
   arma::mat U_ti(m, q_sC, arma::fill::zeros);
   arma::mat V_ti(m, q_sC, arma::fill::zeros);
   arma::mat W_sc(m, q_sC, arma::fill::zeros);
-  arma::mat U_p0, U_p1;
+  arma::mat U_p0, U_p1, G_row(m, m), Q_u, R_u, Q_v, R_v, W_proj;
   arma::vec u0_buf(m);
   arma::mat Ci(q_m, q_m, arma::fill::zeros);
   arma::mat T_buf(q_sC, q_sC, arma::fill::zeros);
 
-  auto add_tiled_term = [&](const arma::mat& M_coeff, const arma::mat& T_s) {
+  // mode == 0: T_s is symmetric with valid UPPER triangle (from blas_syrk_upper)
+  // mode == 1: desired symmetric term is T_s + T_s^T
+  // mode == 2: T_s is full matrix
+  auto add_tiled_term_upper = [&](const arma::mat& M_coeff, const arma::mat& T_s, int mode) {
     if (identity_map) {
       for (arma::uword lb = 0; lb < n_lags; ++lb) {
         for (arma::uword ib = 0; ib < nC; ++ib) {
           const arma::uword col_ci = lb * nC + ib;
           const double* mc_col = M_coeff.colptr(ib);
-          for (arma::uword la = 0; la < n_lags; ++la) {
+          // Strictly off-diagonal lag blocks (la < lb => row_ts < col_ts always!)
+          for (arma::uword la = 0; la < lb; ++la) {
             double* ci_blk = Ci.colptr(col_ci) + la * nC;
             const double* ts_blk = T_s.colptr(col_ci) + la * nC;
-            for (arma::uword ia = 0; ia < nC; ++ia) {
-              ci_blk[ia] += mc_col[ia] * ts_blk[ia];
+            if (mode == 1) {
+              for (arma::uword ia = 0; ia < nC; ++ia) {
+                ci_blk[ia] += mc_col[ia] * (ts_blk[ia] + T_s(col_ci, la * nC + ia));
+              }
+            } else {
+              for (arma::uword ia = 0; ia < nC; ++ia) {
+                ci_blk[ia] += mc_col[ia] * ts_blk[ia];
+              }
+            }
+          }
+          // Diagonal lag block (la == lb, ia <= ib)
+          {
+            double* ci_blk = Ci.colptr(col_ci) + lb * nC;
+            const double* ts_blk = T_s.colptr(col_ci) + lb * nC;
+            if (mode == 1) {
+              for (arma::uword ia = 0; ia <= ib; ++ia) {
+                ci_blk[ia] += mc_col[ia] * (ts_blk[ia] + T_s(col_ci, lb * nC + ia));
+              }
+            } else {
+              for (arma::uword ia = 0; ia <= ib; ++ia) {
+                ci_blk[ia] += mc_col[ia] * ts_blk[ia];
+              }
             }
           }
         }
@@ -4098,11 +4994,42 @@ Rcpp::NumericVector poet_stage_e_component_svec_cpp(
           const arma::uword col_ci = lb * nC + ib;
           const arma::uword col_ts = lb * n_sC + map_s0(ib);
           const double* mc_col = M_coeff.colptr(ib);
-          for (arma::uword la = 0; la < n_lags; ++la) {
+          // Strictly off-diagonal lag blocks (la < lb => la * n_sC + map_s0(ia) < col_ts always!)
+          for (arma::uword la = 0; la < lb; ++la) {
             double* ci_blk = Ci.colptr(col_ci) + la * nC;
             const double* ts_blk = T_s.colptr(col_ts) + la * n_sC;
-            for (arma::uword ia = 0; ia < nC; ++ia) {
-              ci_blk[ia] += mc_col[ia] * ts_blk[map_s0(ia)];
+            if (mode == 1) {
+              for (arma::uword ia = 0; ia < nC; ++ia) {
+                const arma::uword sa = map_s0(ia);
+                ci_blk[ia] += mc_col[ia] * (ts_blk[sa] + T_s(col_ts, la * n_sC + sa));
+              }
+            } else {
+              for (arma::uword ia = 0; ia < nC; ++ia) {
+                ci_blk[ia] += mc_col[ia] * ts_blk[map_s0(ia)];
+              }
+            }
+          }
+          // Diagonal lag block (la == lb, ia <= ib; map_s0(ia) may be > map_s0(ib))
+          {
+            double* ci_blk = Ci.colptr(col_ci) + lb * nC;
+            const arma::uword sb = map_s0(ib);
+            const arma::uword base_ts = lb * n_sC;
+            if (mode == 0) {
+              for (arma::uword ia = 0; ia <= ib; ++ia) {
+                const arma::uword sa = map_s0(ia);
+                const double t_val = (sa <= sb) ? T_s(base_ts + sa, base_ts + sb)
+                                                : T_s(base_ts + sb, base_ts + sa);
+                ci_blk[ia] += mc_col[ia] * t_val;
+              }
+            } else if (mode == 1) {
+              for (arma::uword ia = 0; ia <= ib; ++ia) {
+                const arma::uword sa = map_s0(ia);
+                ci_blk[ia] += mc_col[ia] * (T_s(base_ts + sa, base_ts + sb) + T_s(base_ts + sb, base_ts + sa));
+              }
+            } else {
+              for (arma::uword ia = 0; ia <= ib; ++ia) {
+                ci_blk[ia] += mc_col[ia] * T_s(base_ts + map_s0(ia), base_ts + sb);
+              }
             }
           }
         }
@@ -4110,15 +5037,140 @@ Rcpp::NumericVector poet_stage_e_component_svec_cpp(
     }
   };
 
-  auto scale_cols_by_vec = [&](const arma::mat& X_in, const double* fv) {
-    for (arma::uword c = 0; c < q_sC; ++c) {
-      const double* xp = X_in.colptr(c);
-      double* wp = W_sc.colptr(c);
-      for (arma::uword r = 0; r < m; ++r) wp[r] = xp[r] * fv[r];
+  // Accumulate wt * X_in^T diag(fj) X_in into UPPER triangle of T_buf via BLAS dsyrk on non-zero rows
+  auto accum_weighted_syrk_upper = [&](const arma::mat& X_in, arma::uword j, double wt, double beta_in) -> double {
+    double cur_beta = beta_in;
+    if (wt == 0.0) return cur_beta;
+    const arma::uvec& p_idx = dyn_pos_idx[j];
+    const arma::vec& p_sq = dyn_pos_sqrt[j];
+    if (p_idx.n_elem > 0) {
+      const arma::uword kp = p_idx.n_elem;
+      const arma::uword* pi = p_idx.memptr();
+      const double* ps = p_sq.memptr();
+      for (arma::uword c = 0; c < q_sC; ++c) {
+        const double* xp = X_in.colptr(c);
+        double* wp = W_sc.colptr(c);
+        for (arma::uword r = 0; r < kp; ++r) wp[r] = xp[pi[r]] * ps[r];
+      }
+      blas_syrk_upper('T', q_sC, kp, wt, W_sc.memptr(), m, cur_beta, T_buf.memptr(), q_sC);
+      cur_beta = 1.0;
     }
+    const arma::uvec& n_idx = dyn_neg_idx[j];
+    const arma::vec& n_sq = dyn_neg_sqrt[j];
+    if (n_idx.n_elem > 0) {
+      const arma::uword kn = n_idx.n_elem;
+      const arma::uword* ni = n_idx.memptr();
+      const double* ns = n_sq.memptr();
+      for (arma::uword c = 0; c < q_sC; ++c) {
+        const double* xp = X_in.colptr(c);
+        double* wp = W_sc.colptr(c);
+        for (arma::uword r = 0; r < kn; ++r) wp[r] = xp[ni[r]] * ns[r];
+      }
+      blas_syrk_upper('T', q_sC, kn, -wt, W_sc.memptr(), m, cur_beta, T_buf.memptr(), q_sC);
+      cur_beta = 1.0;
+    }
+    return cur_beta;
   };
 
+  auto compress_row_space = [&](const arma::mat& X_in, arma::mat& Q_out, arma::mat& R_out) -> bool {
+    blas_syrk_upper('N', m, q_sC, 1.0, X_in.memptr(), m, 0.0, G_row.memptr(), m);
+    mirror_upper_to_lower_inplace(G_row);
+    double tr_g = 0.0;
+    double max_diag = 0.0;
+    for (arma::uword i = 0; i < m; ++i) {
+      const double di = G_row(i, i);
+      tr_g += di;
+      if (di > max_diag) max_diag = di;
+    }
+    if (!(tr_g > 0.0) || !std::isfinite(tr_g)) {
+      Q_out.zeros(m, 0);
+      R_out.zeros(0, q_sC);
+      return true;
+    }
+    arma::vec v_pw(m);
+    for (arma::uword i = 0; i < m; ++i) {
+      v_pw(i) = G_row(i, 0) + 1e-3 * std::sin(static_cast<double>(i + 1));
+    }
+    double ev_lb = max_diag;
+    const double vn = arma::norm(v_pw, 2);
+    if (vn > 0.0) {
+      v_pw /= vn;
+      for (int it = 0; it < 3; ++it) {
+        const arma::vec w_pw = G_row * v_pw;
+        const double rq = arma::dot(v_pw, w_pw);
+        if (rq > ev_lb) ev_lb = rq;
+        const double wn = arma::norm(w_pw, 2);
+        if (!(wn > 0.0)) break;
+        v_pw = w_pw / wn;
+      }
+    }
+    const double vl_pos = 0.5e-14 * ev_lb;
+    const double vu_pos = 2.0 * tr_g + 1.0;
+    arma::vec ev;
+    arma::mat evec;
+    if (!lapack_syevr_impl(ev, evec, G_row, vl_pos > 0.0, vl_pos, vu_pos)) return false;
+    if (ev.n_elem == 0) {
+      Q_out.zeros(m, 0);
+      R_out.zeros(0, q_sC);
+      return true;
+    }
+    const double ev_max = ev(ev.n_elem - 1);
+    if (ev_max <= 0.0) {
+      Q_out.zeros(m, 0);
+      R_out.zeros(0, q_sC);
+      return true;
+    }
+    const double cutoff = 1e-14 * ev_max;
+    arma::uword r_keep = 0;
+    while (r_keep < ev.n_elem && ev(ev.n_elem - 1 - r_keep) > cutoff) ++r_keep;
+    if (r_keep == 0) {
+      Q_out.zeros(m, 0);
+      R_out.zeros(0, q_sC);
+      return true;
+    }
+    if (r_keep > (m * 3) / 5) return false;
+    Q_out = evec.cols(ev.n_elem - r_keep, ev.n_elem - 1);
+    R_out = Q_out.t() * X_in;
+    return true;
+  };
+
+  auto accum_projected_sym_upper = [&](const arma::mat& R_x, const arma::mat& K_core, double beta_in) -> double {
+    double cur_beta = beta_in;
+    if (R_x.n_rows == 0 || K_core.n_rows == 0) return cur_beta;
+    arma::mat Ks = K_core;
+    symmetrize_inplace(Ks);
+    arma::vec kv;
+    arma::mat kvec;
+    if (!poet_safe_eig_sym(kv, kvec, Ks) || kv.n_elem == 0) return cur_beta;
+    const double tol = 1e-15 * arma::max(arma::abs(kv));
+    std::vector<arma::uword> p_cols, n_cols;
+    for (arma::uword i = 0; i < kv.n_elem; ++i) {
+      if (kv(i) > tol) p_cols.push_back(i);
+      else if (kv(i) < -tol) n_cols.push_back(i);
+    }
+    if (!p_cols.empty()) {
+      arma::mat Lp = kvec.cols(arma::uvec(p_cols));
+      for (std::size_t c = 0; c < p_cols.size(); ++c) Lp.col(c) *= std::sqrt(kv(p_cols[c]));
+      W_proj = Lp.t() * R_x;
+      blas_syrk_upper('T', q_sC, W_proj.n_rows, 1.0, W_proj.memptr(), W_proj.n_rows, cur_beta, T_buf.memptr(), q_sC);
+      cur_beta = 1.0;
+    }
+    if (!n_cols.empty()) {
+      arma::mat Ln = kvec.cols(arma::uvec(n_cols));
+      for (std::size_t c = 0; c < n_cols.size(); ++c) Ln.col(c) *= std::sqrt(-kv(n_cols[c]));
+      W_proj = Ln.t() * R_x;
+      blas_syrk_upper('T', q_sC, W_proj.n_rows, -1.0, W_proj.memptr(), W_proj.n_rows, cur_beta, T_buf.memptr(), q_sC);
+      cur_beta = 1.0;
+    }
+    return cur_beta;
+  };
+
+  const arma::uword n_u_ops = ((n_gstat >= 1 && G_active[0]) ? 1 : 0) + n_active_lags + n_active_u_dyn;
+  bool try_u_compress = (q_sC >= 512 && m >= 96 && n_u_ops >= 3);
+  bool try_v_compress = (q_sC >= 512 && m >= 96 && n_active_v_dyn >= 3);
+
   for (arma::uword ti = 0; ti < m_t; ++ti) {
+    bool any_col_ok = false;
     for (arma::uword la = 0; la < n_lags; ++la) {
       for (arma::uword isi = 0; isi < n_sC; ++isi) {
         const arma::uword col_k = la * n_sC + isi;
@@ -4129,6 +5181,7 @@ Rcpp::NumericVector poet_stage_e_component_svec_cpp(
           std::memset(v_dst, 0, static_cast<std::size_t>(m) * sizeof(double));
           continue;
         }
+        any_col_ok = true;
         const double* u_src = U_views[col_k].colptr(ti);
         if (m_ok_vec(col_k) == 1) {
           std::memcpy(u_dst, u_src, static_cast<std::size_t>(m) * sizeof(double));
@@ -4170,61 +5223,161 @@ Rcpp::NumericVector poet_stage_e_component_svec_cpp(
     }
 
     Ci.zeros();
-    T_buf = U_ti.t() * U_ti;
-    if (n_gstat >= 1 && G_active[0]) {
-      add_tiled_term(G_mats[0], T_buf);
-    }
-    for (arma::uword d = 1; d <= L_max && d < n_gstat; ++d) {
-      if (!G_active[d] || (d - 1) >= lag_spans.size()) continue;
-      const std::vector<LagSpan>& spans_d = lag_spans[d - 1];
-      if (spans_d.empty()) continue;
-      if (spans_d.size() <= 16) {
-        T_buf.zeros(q_sC, q_sC);
-        for (std::size_t s = 0; s < spans_d.size(); ++s) {
-          const LagSpan& sp = spans_d[s];
-          T_buf += U_ti.rows(sp.s0, sp.s0 + sp.len - 1).t() * U_ti.rows(sp.s1, sp.s1 + sp.len - 1);
+    if (any_col_ok) {
+      bool u_comp_ok = false;
+      if (try_u_compress) {
+        u_comp_ok = compress_row_space(U_ti, Q_u, R_u);
+        if (!u_comp_ok) try_u_compress = false;
+      }
+      bool v_comp_ok = false;
+      if (try_v_compress) {
+        v_comp_ok = compress_row_space(V_ti, Q_v, R_v);
+        if (!v_comp_ok) try_v_compress = false;
+      }
+
+      if (n_gstat >= 1 && G_active[0]) {
+        if (u_comp_ok) {
+          if (R_u.n_rows > 0) {
+            blas_syrk_upper('T', q_sC, R_u.n_rows, 1.0, R_u.memptr(), R_u.n_rows, 0.0, T_buf.memptr(), q_sC);
+            add_tiled_term_upper(G_mats[0], T_buf, 0);
+          }
+        } else {
+          blas_syrk_upper('T', q_sC, m, 1.0, U_ti.memptr(), m, 0.0, T_buf.memptr(), q_sC);
+          add_tiled_term_upper(G_mats[0], T_buf, 0);
         }
-      } else {
-        const arma::umat& pd = lag_pairs0[d - 1];
-        const arma::uword n_p = pd.n_rows;
-        U_p0.set_size(n_p, q_sC);
-        U_p1.set_size(n_p, q_sC);
-        const arma::uword* p0 = pd.colptr(0);
-        const arma::uword* p1 = pd.colptr(1);
-        for (arma::uword c = 0; c < q_sC; ++c) {
-          const double* uc = U_ti.colptr(c);
-          double* d0 = U_p0.colptr(c);
-          double* d1 = U_p1.colptr(c);
-          for (arma::uword r = 0; r < n_p; ++r) {
-            d0[r] = (p0[r] < m) ? uc[p0[r]] : 0.0;
-            d1[r] = (p1[r] < m) ? uc[p1[r]] : 0.0;
+      }
+
+      for (arma::uword d = 1; d <= L_max && d < n_gstat; ++d) {
+        if (!G_active[d] || (d - 1) >= lag_spans.size()) continue;
+        const std::vector<LagSpan>& spans_d = lag_spans[d - 1];
+        if (spans_d.empty()) continue;
+
+        if (u_comp_ok) {
+          if (R_u.n_rows == 0) continue;
+          arma::mat K_d(Q_u.n_cols, Q_u.n_cols, arma::fill::zeros);
+          if (lag_is_sym_half[d - 1]) {
+            const std::vector<LagSpan>& h_sp = half_spans[d - 1];
+            for (std::size_t s = 0; s < h_sp.size(); ++s) {
+              const LagSpan& sp = h_sp[s];
+              K_d += Q_u.rows(sp.s0, sp.s0 + sp.len - 1).t() * Q_u.rows(sp.s1, sp.s1 + sp.len - 1);
+            }
+            K_d += K_d.t();
+          } else if (spans_d.size() <= 16) {
+            for (std::size_t s = 0; s < spans_d.size(); ++s) {
+              const LagSpan& sp = spans_d[s];
+              K_d += Q_u.rows(sp.s0, sp.s0 + sp.len - 1).t() * Q_u.rows(sp.s1, sp.s1 + sp.len - 1);
+            }
+          } else {
+            const arma::umat& pd = lag_pairs0[d - 1];
+            const arma::uword n_p = pd.n_rows;
+            arma::mat Q_p0(n_p, Q_u.n_cols), Q_p1(n_p, Q_u.n_cols);
+            const arma::uword* p0 = pd.colptr(0);
+            const arma::uword* p1 = pd.colptr(1);
+            for (arma::uword c = 0; c < Q_u.n_cols; ++c) {
+              const double* qc = Q_u.colptr(c);
+              double* d0 = Q_p0.colptr(c);
+              double* d1 = Q_p1.colptr(c);
+              for (arma::uword r = 0; r < n_p; ++r) {
+                d0[r] = (p0[r] < m) ? qc[p0[r]] : 0.0;
+                d1[r] = (p1[r] < m) ? qc[p1[r]] : 0.0;
+              }
+            }
+            K_d = Q_p0.t() * Q_p1;
+          }
+          if (accum_projected_sym_upper(R_u, K_d, 0.0) > 0.0) {
+            add_tiled_term_upper(G_mats[d], T_buf, 0);
+          }
+        } else if (lag_is_sym_half[d - 1]) {
+          const std::vector<LagSpan>& h_sp = half_spans[d - 1];
+          for (std::size_t s = 0; s < h_sp.size(); ++s) {
+            const LagSpan& sp = h_sp[s];
+            if (s == 0) {
+              T_buf = U_ti.rows(sp.s0, sp.s0 + sp.len - 1).t() * U_ti.rows(sp.s1, sp.s1 + sp.len - 1);
+            } else {
+              T_buf += U_ti.rows(sp.s0, sp.s0 + sp.len - 1).t() * U_ti.rows(sp.s1, sp.s1 + sp.len - 1);
+            }
+          }
+          add_tiled_term_upper(G_mats[d], T_buf, 1);
+        } else if (spans_d.size() <= 16) {
+          T_buf.zeros(q_sC, q_sC);
+          for (std::size_t s = 0; s < spans_d.size(); ++s) {
+            const LagSpan& sp = spans_d[s];
+            T_buf += U_ti.rows(sp.s0, sp.s0 + sp.len - 1).t() * U_ti.rows(sp.s1, sp.s1 + sp.len - 1);
+          }
+          add_tiled_term_upper(G_mats[d], T_buf, 2);
+        } else {
+          const arma::umat& pd = lag_pairs0[d - 1];
+          const arma::uword n_p = pd.n_rows;
+          U_p0.set_size(n_p, q_sC);
+          U_p1.set_size(n_p, q_sC);
+          const arma::uword* p0 = pd.colptr(0);
+          const arma::uword* p1 = pd.colptr(1);
+          for (arma::uword c = 0; c < q_sC; ++c) {
+            const double* uc = U_ti.colptr(c);
+            double* d0 = U_p0.colptr(c);
+            double* d1 = U_p1.colptr(c);
+            for (arma::uword r = 0; r < n_p; ++r) {
+              d0[r] = (p0[r] < m) ? uc[p0[r]] : 0.0;
+              d1[r] = (p1[r] < m) ? uc[p1[r]] : 0.0;
+            }
+          }
+          T_buf = U_p0.t() * U_p1;
+          add_tiled_term_upper(G_mats[d], T_buf, 2);
+        }
+      }
+
+      arma::mat Q_sc_tmp;
+      for (arma::uword j = 0; j < M_dyn; ++j) {
+        if (!B_active[j]) continue;
+        const double* fj = f_dyn_r.colptr(j);
+        const double gm_j = gm_vec(j);
+        double beta_t = 0.0;
+        if (gm_j < 1.0) {
+          const double wu = 1.0 - gm_j;
+          if (u_comp_ok) {
+            if (Q_u.n_cols > 0) {
+              Q_sc_tmp.set_size(m, Q_u.n_cols);
+              for (arma::uword c = 0; c < Q_u.n_cols; ++c) {
+                const double* qp = Q_u.colptr(c);
+                double* sp = Q_sc_tmp.colptr(c);
+                for (arma::uword r = 0; r < m; ++r) sp[r] = qp[r] * (wu * fj[r]);
+              }
+              const arma::mat K_u = Q_u.t() * Q_sc_tmp;
+              beta_t = accum_projected_sym_upper(R_u, K_u, beta_t);
+            }
+          } else {
+            beta_t = accum_weighted_syrk_upper(U_ti, j, wu, beta_t);
           }
         }
-        T_buf = U_p0.t() * U_p1;
+        if (gm_j > 0.0) {
+          if (v_comp_ok) {
+            if (Q_v.n_cols > 0) {
+              Q_sc_tmp.set_size(m, Q_v.n_cols);
+              for (arma::uword c = 0; c < Q_v.n_cols; ++c) {
+                const double* qp = Q_v.colptr(c);
+                double* sp = Q_sc_tmp.colptr(c);
+                for (arma::uword r = 0; r < m; ++r) sp[r] = qp[r] * (gm_j * fj[r]);
+              }
+              const arma::mat K_v = Q_v.t() * Q_sc_tmp;
+              beta_t = accum_projected_sym_upper(R_v, K_v, beta_t);
+            }
+          } else {
+            beta_t = accum_weighted_syrk_upper(V_ti, j, gm_j, beta_t);
+          }
+        }
+        if (beta_t > 0.0) {
+          add_tiled_term_upper(B_mats[j], T_buf, 0);
+        }
       }
-      add_tiled_term(G_mats[d], T_buf);
     }
-    for (arma::uword j = 0; j < M_dyn; ++j) {
-      if (!B_active[j]) continue;
-      const double* fj = f_dyn_r.colptr(j);
-      const double gm_j = gm_vec(j);
-      T_buf.zeros(q_sC, q_sC);
-      if (gm_j < 1.0) {
-        scale_cols_by_vec(U_ti, fj);
-        T_buf += (1.0 - gm_j) * (U_ti.t() * W_sc);
-      }
-      if (gm_j > 0.0) {
-        scale_cols_by_vec(V_ti, fj);
-        T_buf += gm_j * (V_ti.t() * W_sc);
-      }
-      add_tiled_term(B_mats[j], T_buf);
-    }
+
     for (arma::uword la = 0; la < n_lags; ++la) {
       for (arma::uword ia = 0; ia < nC; ++ia) {
         const double v = s2_in_ptr[ti + m_t * (ia + nC * la)];
         Ci(la * nC + ia, la * nC + ia) = std::isfinite(v) ? v : 0.0;
       }
     }
+    mirror_upper_to_lower_inplace(Ci);
 
     const arma::mat F_ti = extract_psd_factors_inplace(Ci, d_m, nC, n_lags, probe_ptr, &counts);
     for (arma::uword la = 0; la < n_lags; ++la) {

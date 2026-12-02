@@ -846,7 +846,7 @@ hrf_detect_lowfreq_drift <- function(bold, hrf_fit, observation_mask = "fit", hi
 }
 
 hrf_build_noise_mean_design <- function(n_obs, events, tr, offset, kernel_col, z, mask,
-                                        highpass_sec = 128.0) {
+                                        highpass_sec = 128.0, dct_cols = NULL, compute_df = TRUE) {
   n_mask <- sum(mask)
   rank_fn <- function(a) {
     .hrf_design_space(a[mask, , drop = FALSE])$rk
@@ -854,7 +854,7 @@ hrf_build_noise_mean_design <- function(n_obs, events, tr, offset, kernel_col, z
   if (is.null(events) || nrow(events) == 0L) {
     return(list(
       design = z,
-      df_nominal = n_mask - rank_fn(z),
+      df_nominal = if (isTRUE(compute_df)) (n_mask - rank_fn(z)) else max(0L, n_mask - ncol(z)),
       trial_design = matrix(0, n_obs, 0L),
       used_trial_design = TRUE
     ))
@@ -875,7 +875,9 @@ hrf_build_noise_mean_design <- function(n_obs, events, tr, offset, kernel_col, z
     if (ncol(a) == 0L || nrow(a) < 2L) return(a)
     rbind(a[2:nrow(a), , drop = FALSE], 0) - rbind(0, a[1:(nrow(a) - 1L), , drop = FALSE])
   }
-  dct_cols <- hrf_build_dct_drift_cols(n_obs, tr, n_mask, highpass_sec = highpass_sec)
+  if (is.null(dct_cols)) {
+    dct_cols <- hrf_build_dct_drift_cols(n_obs, tr, n_mask, highpass_sec = highpass_sec)
+  }
   z_dct <- if (ncol(dct_cols) > 0L) cbind(z, dct_cols) else z
   min_df_full <- max(36L, as.integer(0.68 * n_mask))
   required_df <- c(trial_aug = min_df_full, trial_dct = min_df_full, trial = 20L,
@@ -889,8 +891,13 @@ hrf_build_noise_mean_design <- function(n_obs, events, tr, offset, kernel_col, z
       condition = cbind(z, x_cond),
       nuisance = z
     )
+    req_df <- required_df[[candidate]]
+    if (!isTRUE(compute_df) && (n_mask - ncol(mean_design) >= req_df)) {
+      df <- n_mask - ncol(mean_design)
+      break
+    }
     df <- n_mask - rank_fn(mean_design)
-    if (df >= required_df[[candidate]]) break
+    if (df >= req_df) break
   }
   list(
     design = mean_design,

@@ -370,12 +370,26 @@ per-trial operator precision weights and within-run error covariance.
       (\code{precision_weight}, \code{precision_weight_cohort}), covariance-propagated
       sandwich SEs (\code{se_weighted}), and null-mode-damped, Bartlett-adaptive
       within-run ZCA-whitened variables for \code{\link{mixed_by}}. Under
-      \code{shared_error_method = "poet_covreg"}, fits a subspace-debiased
-      Adaptive-POET + Tukey-Hanning multi-lag Toeplitz and LTZ-gated dynamic
-      covariance-regression model (automatically switching above 512 units to
-      a voxel-safe dual-space factor representation that avoids \eqn{V \times V}
-      allocations) and embeds per-trial shared-error factors onto \code{panel}
-      for \code{\link{decon_connectivity_repair}} and \code{\link{aggregate_decon_panel}}.
+      \code{shared_error_method = "poet_covreg"}, executes a five-stage
+      subspace-debiased Adaptive-POET + Tukey-Hanning multi-lag Toeplitz and
+      LTZ-gated dynamic covariance-regression pipeline: exact off-diagonal
+      pair designs are used unless hybrid tied-\code{X_diag} PAM medoid
+      screening plus selective exact promotion (all \eqn{\le 120} HAC pairs,
+      top \code{|S_local|}, top \code{|Z|}, and outlier parcels) is estimated
+      to save \eqn{> 30} s on the single-core reference calibration
+      (\code{options(medusa.poet_rep_min_savings_seconds = 30)}, overridable
+      via \code{medusa.poet_rep_trigger_pairs}, with \code{Inf} forcing exact
+      mode; diagnostics recorded in \code{shared_error_model$rep_diagnostics}).
+      Above 512 units, automatically switches to a voxel-safe dual-space
+      factor representation (\code{mode = "lowrank_voxel"}) that avoids
+      \eqn{V \times V} allocations. Per-trial shared-error factors
+      (\code{shared_noise_vec}, \code{lag_noise_vec}, \code{trial_cor_vec})
+      are propagated onto \code{panel} via \eqn{10^{-14}} row-space-compressed
+      trial covariance assembly and 3-iteration Block-PAF with
+      Kronecker-preserving within-parcel lag correlation caps and a certified
+      3-tier PSD solver (spike-deflated Block-Krylov, strictly-negative MRRR
+      \code{dsyevr}, and \code{dsyev} fallback) for
+      \code{\link{decon_connectivity_repair}} and \code{\link{aggregate_decon_panel}}.
   }
 }
 \section{Recommended Best-Practice Configuration}{
