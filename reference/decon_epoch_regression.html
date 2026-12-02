@@ -490,12 +490,26 @@ supplied covariates requires the retained matrices.</p></dd>
       (<code>precision_weight</code>, <code>precision_weight_cohort</code>), covariance-propagated
       sandwich SEs (<code>se_weighted</code>), and null-mode-damped, Bartlett-adaptive
       within-run ZCA-whitened variables for <code><a href="mixed_by.html">mixed_by</a></code>. Under
-      <code>shared_error_method = "poet_covreg"</code>, fits a subspace-debiased
-      Adaptive-POET + Tukey-Hanning multi-lag Toeplitz and LTZ-gated dynamic
-      covariance-regression model (automatically switching above 512 units to
-      a voxel-safe dual-space factor representation that avoids \(V \times V\)
-      allocations) and embeds per-trial shared-error factors onto <code>panel</code>
-      for <code><a href="decon_connectivity_repair.html">decon_connectivity_repair</a></code> and <code><a href="aggregate_decon_panel.html">aggregate_decon_panel</a></code>.</p></li>
+      <code>shared_error_method = "poet_covreg"</code>, executes a five-stage
+      subspace-debiased Adaptive-POET + Tukey-Hanning multi-lag Toeplitz and
+      LTZ-gated dynamic covariance-regression pipeline: exact off-diagonal
+      pair designs are used unless hybrid tied-<code>X_diag</code> PAM medoid
+      screening plus selective exact promotion (all \(\le 120\) HAC pairs,
+      top <code>|S_local|</code>, top <code>|Z|</code>, and outlier parcels) is estimated
+      to save \(&gt; 30\) s on the single-core reference calibration
+      (<code>options(medusa.poet_rep_min_savings_seconds = 30)</code>, overridable
+      via <code>medusa.poet_rep_trigger_pairs</code>, with <code>Inf</code> forcing exact
+      mode; diagnostics recorded in <code>shared_error_model$rep_diagnostics</code>).
+      Above 512 units, automatically switches to a voxel-safe dual-space
+      factor representation (<code>mode = "lowrank_voxel"</code>) that avoids
+      \(V \times V\) allocations. Per-trial shared-error factors
+      (<code>shared_noise_vec</code>, <code>lag_noise_vec</code>, <code>trial_cor_vec</code>)
+      are propagated onto <code>panel</code> via \(10^{-14}\) row-space-compressed
+      trial covariance assembly and 3-iteration Block-PAF with
+      Kronecker-preserving within-parcel lag correlation caps and a certified
+      3-tier PSD solver (spike-deflated Block-Krylov, strictly-negative MRRR
+      <code>dsyevr</code>, and <code>dsyev</code> fallback) for
+      <code><a href="decon_connectivity_repair.html">decon_connectivity_repair</a></code> and <code><a href="aggregate_decon_panel.html">aggregate_decon_panel</a></code>.</p></li>
 </ol></div>
     <div class="section level2">
     <h2 id="recommended-best-practice-configuration">Recommended Best-Practice Configuration<a class="anchor" aria-label="anchor" href="#recommended-best-practice-configuration"></a></h2>

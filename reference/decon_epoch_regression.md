@@ -463,12 +463,25 @@ and trial-level cognitive neuroscience models in five stages:
     (`se_weighted`), and null-mode-damped, Bartlett-adaptive within-run
     ZCA-whitened variables for
     [`mixed_by`](https://hallquistlab.github.io/medusa/reference/mixed_by.md).
-    Under `shared_error_method = "poet_covreg"`, fits a
+    Under `shared_error_method = "poet_covreg"`, executes a five-stage
     subspace-debiased Adaptive-POET + Tukey-Hanning multi-lag Toeplitz
-    and LTZ-gated dynamic covariance-regression model (automatically
-    switching above 512 units to a voxel-safe dual-space factor
-    representation that avoids \\V \times V\\ allocations) and embeds
-    per-trial shared-error factors onto `panel` for
+    and LTZ-gated dynamic covariance-regression pipeline: exact
+    off-diagonal pair designs are used unless hybrid tied-`X_diag` PAM
+    medoid screening plus selective exact promotion (all \\\le 120\\ HAC
+    pairs, top `|S_local|`, top `|Z|`, and outlier parcels) is estimated
+    to save \\\> 30\\ s on the single-core reference calibration
+    (`options(medusa.poet_rep_min_savings_seconds = 30)`, overridable
+    via `medusa.poet_rep_trigger_pairs`, with `Inf` forcing exact mode;
+    diagnostics recorded in `shared_error_model$rep_diagnostics`). Above
+    512 units, automatically switches to a voxel-safe dual-space factor
+    representation (`mode = "lowrank_voxel"`) that avoids \\V \times V\\
+    allocations. Per-trial shared-error factors (`shared_noise_vec`,
+    `lag_noise_vec`, `trial_cor_vec`) are propagated onto `panel` via
+    \\10^{-14}\\ row-space-compressed trial covariance assembly and
+    3-iteration Block-PAF with Kronecker-preserving within-parcel lag
+    correlation caps and a certified 3-tier PSD solver (spike-deflated
+    Block-Krylov, strictly-negative MRRR `dsyevr`, and `dsyev` fallback)
+    for
     [`decon_connectivity_repair`](https://hallquistlab.github.io/medusa/reference/decon_connectivity_repair.md)
     and
     [`aggregate_decon_panel`](https://hallquistlab.github.io/medusa/reference/aggregate_decon_panel.md).
