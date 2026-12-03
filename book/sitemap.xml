@@ -2,86 +2,86 @@
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url>
     <loc>https://hallquistlab.github.io/medusa/book/index.html</loc>
-    <lastmod>2026-12-03T13:27:58.172Z</lastmod>
+    <lastmod>2026-12-03T19:58:26.254Z</lastmod>
   </url>
   <url>
     <loc>https://hallquistlab.github.io/medusa/book/quickstart.html</loc>
-    <lastmod>2026-12-03T13:27:58.377Z</lastmod>
+    <lastmod>2026-12-03T19:58:26.481Z</lastmod>
   </url>
   <url>
     <loc>https://hallquistlab.github.io/medusa/book/foundations.html</loc>
-    <lastmod>2026-12-03T13:27:58.172Z</lastmod>
+    <lastmod>2026-12-03T19:58:26.254Z</lastmod>
   </url>
   <url>
     <loc>https://hallquistlab.github.io/medusa/book/worked-example.html</loc>
-    <lastmod>2026-12-03T13:27:58.377Z</lastmod>
+    <lastmod>2026-12-03T19:58:26.481Z</lastmod>
   </url>
   <url>
     <loc>https://hallquistlab.github.io/medusa/book/medusa_step0_design_bids/medusa_step0_design_bids.html</loc>
-    <lastmod>2026-12-03T13:27:58.325Z</lastmod>
+    <lastmod>2026-12-03T19:58:26.425Z</lastmod>
   </url>
   <url>
     <loc>https://hallquistlab.github.io/medusa/book/medusa_step1_hrf_noise/medusa_step1_hrf_noise.html</loc>
-    <lastmod>2026-12-03T13:27:58.331Z</lastmod>
+    <lastmod>2026-12-03T19:58:26.432Z</lastmod>
   </url>
   <url>
     <loc>https://hallquistlab.github.io/medusa/book/medusa_step2_deconvolution/medusa_step2_deconvolution.html</loc>
-    <lastmod>2026-12-03T13:27:58.340Z</lastmod>
+    <lastmod>2026-12-03T19:58:26.442Z</lastmod>
   </url>
   <url>
     <loc>https://hallquistlab.github.io/medusa/book/medusa_step3_epochs/medusa_step3_epochs.html</loc>
-    <lastmod>2026-12-03T13:27:58.348Z</lastmod>
+    <lastmod>2026-12-03T19:58:26.450Z</lastmod>
   </url>
   <url>
     <loc>https://hallquistlab.github.io/medusa/book/medusa_step4_parcel_panels/medusa_step4_parcel_panels.html</loc>
-    <lastmod>2026-12-03T13:27:58.360Z</lastmod>
+    <lastmod>2026-12-03T19:58:26.463Z</lastmod>
   </url>
   <url>
     <loc>https://hallquistlab.github.io/medusa/book/medusa_step5_group_models/medusa_step5_group_models.html</loc>
-    <lastmod>2026-12-03T13:27:58.365Z</lastmod>
+    <lastmod>2026-12-03T19:58:26.468Z</lastmod>
   </url>
   <url>
     <loc>https://hallquistlab.github.io/medusa/book/medusa_step6_connectivity/medusa_step6_connectivity.html</loc>
-    <lastmod>2026-12-03T13:27:58.377Z</lastmod>
+    <lastmod>2026-12-03T19:58:26.480Z</lastmod>
   </url>
   <url>
     <loc>https://hallquistlab.github.io/medusa/book/medusa_qc_gallery/medusa_qc_gallery.html</loc>
-    <lastmod>2026-12-03T13:27:58.313Z</lastmod>
+    <lastmod>2026-12-03T19:58:26.412Z</lastmod>
   </url>
   <url>
     <loc>https://hallquistlab.github.io/medusa/book/medusa_spatial_parcel_pooling/medusa_spatial_parcel_pooling.html</loc>
-    <lastmod>2026-12-03T13:27:58.320Z</lastmod>
+    <lastmod>2026-12-03T19:58:26.419Z</lastmod>
   </url>
   <url>
     <loc>https://hallquistlab.github.io/medusa/book/medusa_step1_hrf_noise/woolrich_review/woolrich_noise_assessment.html</loc>
-    <lastmod>2026-12-03T13:27:58.335Z</lastmod>
+    <lastmod>2026-12-03T19:58:26.435Z</lastmod>
   </url>
   <url>
     <loc>https://hallquistlab.github.io/medusa/book/medusa_standard_errors_mmom.html</loc>
-    <lastmod>2026-12-03T13:27:58.322Z</lastmod>
+    <lastmod>2026-12-03T19:58:26.422Z</lastmod>
   </url>
   <url>
     <loc>https://hallquistlab.github.io/medusa/book/medusa_multilag_calibration/medusa_multilag_calibration.html</loc>
-    <lastmod>2026-12-03T13:27:58.311Z</lastmod>
+    <lastmod>2026-12-03T19:58:26.409Z</lastmod>
   </url>
   <url>
     <loc>https://hallquistlab.github.io/medusa/book/medusa_connectivity_inference/medusa_connectivity_inference.html</loc>
-    <lastmod>2026-12-03T13:27:58.301Z</lastmod>
+    <lastmod>2026-12-03T19:58:26.398Z</lastmod>
   </url>
   <url>
     <loc>https://hallquistlab.github.io/medusa/book/evidence.html</loc>
-    <lastmod>2026-12-03T13:27:58.172Z</lastmod>
+    <lastmod>2026-12-03T19:58:26.254Z</lastmod>
   </url>
   <url>
     <loc>https://hallquistlab.github.io/medusa/book/multiphase_forward_appendix.html</loc>
-    <lastmod>2026-12-03T13:27:58.377Z</lastmod>
+    <lastmod>2026-12-03T19:58:26.481Z</lastmod>
   </url>
   <url>
     <loc>https://hallquistlab.github.io/medusa/book/reporting.html</loc>
-    <lastmod>2026-12-03T13:27:58.377Z</lastmod>
+    <lastmod>2026-12-03T19:58:26.481Z</lastmod>
   </url>
   <url>
     <loc>https://hallquistlab.github.io/medusa/book/reference.html</loc>
-    <lastmod>2026-12-03T13:27:58.377Z</lastmod>
+    <lastmod>2026-12-03T19:58:26.481Z</lastmod>
   </url>
 </urlset>
