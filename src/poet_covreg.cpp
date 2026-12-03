@@ -3629,7 +3629,8 @@ inline arma::mat extract_psd_factors_inplace(
     arma::uword nC,
     arma::uword n_lags,
     const arma::mat* probe_ptr,
-    Rcpp::IntegerVector* counts = nullptr
+    Rcpp::IntegerVector* counts = nullptr,
+    bool mrrr_first = false
 ) {
   const arma::uword q = C_work.n_rows;
   arma::mat F_out(k_rank, q, arma::fill::zeros);
@@ -3977,34 +3978,40 @@ inline arma::mat extract_psd_factors_inplace(
         return false;
       };
 
-      arma::mat R_cand;
-      if (krylov_repair_sym(R_work, R_cand, 3e-5)) {
-        rescale_cor_capped(R_cand);
-        if (invert_clamped_at_1e4(R_cand, R_inv)) {
-          R_work = std::move(R_cand);
-          repaired_ok = true;
-        }
-      }
+      const auto try_krylov = [&](const arma::mat& original) {
+        arma::mat candidate;
+        if (!krylov_repair_sym(original, candidate, 3e-5)) return false;
+        rescale_cor_capped(candidate);
+        if (!invert_clamped_at_1e4(candidate, R_inv)) return false;
+        R_work = std::move(candidate);
+        return true;
+      };
 
-      // Tier 2: Strictly-negative LAPACK MRRR range eigensolver (dsyevr on (vl, -2e-5], skipping zero bulk)
-      if (!repaired_ok) {
+      // Use only the negative tail and skip the near-zero bulk in dsyevr.
+      const auto try_mrrr = [&]() {
         const double norm1 = arma::norm(R_work, 1);
         const double vl = -2.0 * std::max(1.0, norm1) - 1.0;
         arma::vec eg_neg;
         arma::mat vec_neg;
-        if (lapack_syevr_impl(eg_neg, vec_neg, R_work, true, vl, -2e-5)) {
-          if (eg_neg.n_elem > 0) {
-            for (arma::uword j = 0; j < eg_neg.n_elem; ++j) {
-              vec_neg.col(j) *= std::sqrt(std::max(0.0, 1e-4 - eg_neg(j)));
-            }
-            blas_syrk_upper('N', np, eg_neg.n_elem, 1.0, vec_neg.memptr(), np, 1.0, R_work.memptr(), np);
-            mirror_upper_to_lower_inplace(R_work);
+        if (!lapack_syevr_impl(eg_neg, vec_neg, R_work, true, vl, -2e-5)) return false;
+        if (eg_neg.n_elem > 0) {
+          for (arma::uword j = 0; j < eg_neg.n_elem; ++j) {
+            vec_neg.col(j) *= std::sqrt(std::max(0.0, 1e-4 - eg_neg(j)));
           }
-          rescale_cor_capped(R_work);
-          if (invert_clamped_at_1e4(R_work, R_inv)) {
-            repaired_ok = true;
-          }
+          blas_syrk_upper('N', np, eg_neg.n_elem, 1.0, vec_neg.memptr(), np, 1.0, R_work.memptr(), np);
+          mirror_upper_to_lower_inplace(R_work);
         }
+        rescale_cor_capped(R_work);
+        return invert_clamped_at_1e4(R_work, R_inv);
+      };
+
+      if (mrrr_first) {
+        // A failed MRRR attempt may change R_work. Give Krylov the original
+        // matrix and retain the MRRR candidate for the full-spectrum fallback.
+        const arma::mat original = R_work;
+        repaired_ok = try_mrrr() || try_krylov(original);
+      } else {
+        repaired_ok = try_krylov(R_work) || try_mrrr();
       }
     }
 
@@ -5171,6 +5178,10 @@ Rcpp::NumericVector poet_stage_e_component_svec_cpp(
   bool try_u_compress = (q_sC >= 512 && m >= 96 && n_u_ops >= 3);
   bool try_v_compress = (q_sC >= 512 && m >= 96 && n_active_v_dyn >= 3);
 
+  const SEXP repair_option = Rf_GetOption1(Rf_install("medusa.poet_mrrr_first"));
+  const bool mrrr_first = Rf_isLogical(repair_option) &&
+    XLENGTH(repair_option) == 1 && LOGICAL(repair_option)[0] == TRUE;
+
   for (arma::uword ti = 0; ti < m_t; ++ti) {
     bool any_col_ok = false;
     for (arma::uword la = 0; la < n_lags; ++la) {
@@ -5381,7 +5392,9 @@ Rcpp::NumericVector poet_stage_e_component_svec_cpp(
     }
     mirror_upper_to_lower_inplace(Ci);
 
-    const arma::mat F_ti = extract_psd_factors_inplace(Ci, d_m, nC, n_lags, probe_ptr, &counts);
+    const arma::mat F_ti = extract_psd_factors_inplace(
+        Ci, d_m, nC, n_lags, probe_ptr, &counts, mrrr_first
+    );
     for (arma::uword la = 0; la < n_lags; ++la) {
       for (arma::uword ia = 0; ia < nC; ++ia) {
         const double* src_f = F_ti.colptr(la * nC + ia);

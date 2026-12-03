@@ -3294,6 +3294,7 @@ medusa_fit_shared_error_covreg <- function(
     shared_error_model <- list(
       version = 3L,
       mode = "exact",
+      psd_repair_order = if (isTRUE(getOption("medusa.poet_mrrr_first"))) "mrrr_first" else "krylov_first",
       unit_ids = unit_ids,
       lags = lags,
       run_ids = run_ids_active,

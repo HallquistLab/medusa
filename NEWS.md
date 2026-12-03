@@ -2,6 +2,14 @@
 
 ## POET fitting
 
+* `options(medusa.poet_mrrr_first = TRUE)` tries negative-spectrum MRRR before
+  Krylov when the initial positive-definite inverse fails on a large Stage E
+  block. The default keeps the original Krylov-first order. Both orders retain
+  the full-spectrum fallback. The option can change the shared-error estimate
+  when both repairs would succeed, so compare the resulting covariance on
+  representative data before enabling it. Exact-mode fits record the selected
+  preference in `shared_error_model$psd_repair_order`.
+
 * Parcel fits use exact off-diagonal designs unless representative designs are
   estimated to save more than 30 seconds on the single-core reference benchmark.
   The estimate accounts for distinct canonical `(min, max)` designs within each

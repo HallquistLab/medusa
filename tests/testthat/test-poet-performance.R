@@ -247,3 +247,26 @@ test_that("Stage C/D canonical symmetry, cross-band B-cache, Stage E compressed 
   )
   expect_identical(attr(sv_sm, "repair_counts"), c(1L, 0L, 1L, 0L))
 })
+
+test_that("Stage E MRRR-first repair is opt-in and agrees on a negative-tail fixture", {
+  set.seed(405L)
+  n <- 540L
+  L <- matrix(rnorm(n * 12L), n)
+  C <- 1.02 * stats::cov2cor(tcrossprod(L)) - 0.02 * diag(n)
+  identity_csr <- list(row_ptr = 0:1, col_idx = 0L, val = 1)
+  fit <- function() poet_stage_e_component_svec_cpp(
+    list(list(matrix(1)), list(matrix(1))), list(list(TRUE), list(TRUE)),
+    rep(list(list(W_obs_csr = identity_csr)), 2L),
+    rep_len(1:2, n), list(C), list(), list(matrix(integer(), 0L, 2L)),
+    matrix(numeric(), 1L, 0L), numeric(), numeric(), array(1, c(1L, n, 1L)),
+    NULL, 8L, 1L, 1L, 1L
+  )
+  default <- withr::with_options(list(medusa.poet_mrrr_first = NULL), fit())
+  legacy <- withr::with_options(list(medusa.poet_mrrr_first = FALSE), fit())
+  mrrr <- withr::with_options(list(medusa.poet_mrrr_first = TRUE), fit())
+  expect_identical(default, legacy)
+  expect_identical(attr(mrrr, "repair_counts"), rep(1L, 4L))
+  ref <- crossprod(matrix(legacy, nrow = 8L))
+  out <- crossprod(matrix(mrrr, nrow = 8L))
+  expect_lt(max(abs(ref - out)), 1e-10)
+})
