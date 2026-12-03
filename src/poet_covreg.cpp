@@ -3866,7 +3866,9 @@ inline arma::mat extract_psd_factors_inplace(
             Q_bas.cols(k_cur, k_cur + add_c - 1) = Q_blk;
             AQ_bas.cols(k_cur, k_cur + add_c - 1) = AQ_blk;
             k_cur += add_c;
-            if (step_done + 1 >= target_s || k_cur >= max_k) break;
+            // Prepare the next orthogonal block at intermediate checkpoints so a
+            // failed certificate resumes with a fresh block and an advanced step.
+            if (step_done + 1 >= step_targets[2] || k_cur >= max_k) break;
 
             const arma::subview<double> Q_all = Q_bas.cols(0, k_cur - 1);
             arma::mat W_next = AQ_blk - Q_all * (Q_all.t() * AQ_blk);
